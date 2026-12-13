@@ -1,0 +1,84 @@
+# =============================================================================
+# kalima — repository-wide ignore rules
+# Never commit secrets, local machine config, model weights, media or build output.
+# =============================================================================
+
+# --- Secrets & local configuration -------------------------------------------
+.env
+.env.*
+# Template files contain placeholders only and are safe to commit:
+!.env.example
+!**/.env.example
+
+**/local.properties
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+secrets/
+*.secret
+
+# --- Python / ML caches -------------------------------------------------------
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.venv/
+venv/
+env/
+.venv*/
+.ipynb_checkpoints/
+*.egg-info/
+.mypy_cache/
+.ruff_cache/
+htmlcov/
+.coverage*
+.python-version
+
+# --- Large model / media binaries (never in Git; use Drive / HF / R2) --------
+*.onnx
+*.safetensors
+*.bin
+*.pt
+*.pth
+*.ckpt
+*.h5
+*.pb
+*.tflite
+*.mp3
+*.opus
+*.wav
+*.m4a
+*.mp4
+*.webm
+emotion_model/
+# Generated sermon/dataset artifacts stay on Drive:
+generated.jsonl
+data/generated/
+
+# --- Android build outputs & local IDE state ---------------------------------
+android/.gradle/
+android/**/build/
+android/local.properties
+*.apk
+*.aab
+.gradle/
+.idea/
+*.iml
+*kotlin*/
+.kotlin/
+captures/
+*.hprof
+*.log
+android/dist/
+android/artifacts/
+
+# --- OS / editor noise --------------------------------------------------------
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+
+# --- Keep the Gradle wrapper (required for reproducible builds) --------------
+!gradle/wrapper/gradle-wrapper.jar

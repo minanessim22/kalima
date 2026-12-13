@@ -1,0 +1,117 @@
+# M4 — Emotion classifier (MARBERTv2 → ONNX INT8)
+
+This is the missing **NB2** of the three-notebook pipeline.
+
+| Milestone | Artifact | Status |
+|---|---|---|
+| M1 | `schema.sql`, `arabic.py` | done |
+| M2 | `002_sources.sql`, `books.py`, `chunking.py`, `ingest_bible.py`, `ingest_sermons.py`, `test_m2.py`, `NB1_Ingestion_and_Whisper.ipynb` | done |
+| M3 | `tagging.py`, `embed_index.py`, `test_m3.py`, `NB3_Tagging_and_Embeddings.ipynb` | done |
+| **M4** | **`emotions.py`, `train_emotion.py`, `export_onnx.py`, `make_seed_data.py`, `seed_examples.jsonl`, `test_m4.py`, `NB2_Emotion_MARBERT_ONNX.ipynb`** | **this milestone** |
+| M5 | FastAPI + LangGraph empathy state machine (HF Spaces) | next |
+| M6 | Android client (Kotlin / Compose) | later |
+
+**Why M4 now:** M5's `ClassifyState` node needs a deterministic emotion/needs classifier and a
+crisis guardrail. Nothing in M1–M3 produces them, and a keyword list is not production-grade.
+
+## What it delivers
+
+* Multi-label **8 emotions** (`burnout, grief, anxiety, guilt, loneliness, anger, confusion, gratitude`)
+  and **4 needs** (`comfort, reassurance, guidance, reflection`) on Egyptian Arabic + MSA.
+* `emotions.py` — runtime used by the backend: ONNX INT8 inference (no torch/transformers),
+  per-label thresholds, `is_broad` probe decision, and a **model-independent crisis detector** with a
+  verbatim `CRISIS_ADDENDUM` (never LLM-generated, never with invented hotline numbers).
+* Training data bootstrapped by an LLM into an append-only, resumable JSONL; the 48 hand-written
+  examples in `seed_examples.jsonl` are always included.
+* ONNX export with fp32 parity check, dynamic INT8 quantization, INT8 drift report, and CPU latency
+  benchmark written to `manifest.json`.
+* 44 offline unit tests (`test_m4.py`) — crisis routing, threshold math, data contract, seed-generator
+  validation and crash-safe resume, classifier bootstrap errors. No model or network needed.
+
+## File map
+
+| File | Purpose |
+|---|---|
+| `emotions.py` | Runtime: taxonomy, normalization, crisis rules, thresholds, `EmotionClassifier`, dataset loader |
+| `train_emotion.py` | Fine-tune MARBERTv2 (`[CLS]` → emotion head + need head, BCE), tune thresholds, write artifacts |
+| `export_onnx.py` | `torch.onnx.export` (seq 128, dynamic batch) → `onnx.checker` → INT8 quantization → parity + latency |
+| `make_seed_data.py` | Generate weak-supervision JSONL from any OpenAI-compatible LLM (Gemini default), resumable |
+| `seed_examples.jsonl` | 48 hand-written Egyptian/MSA examples, every label covered |
+| `test_m4.py` | Offline pytest suite |
+| `NB2_Emotion_MARBERT_ONNX.ipynb` | Colab orchestration: data → train → export → runtime smoke test |
+
+## Run order (Colab)
+
+1. Put this folder at `MyDrive/rafiq/m4` (keep the existing `m2/` folder — `arabic.py` is imported from it).
+2. Open `NB2_Emotion_MARBERT_ONNX.ipynb` with **Open with → Google Colab**, set **T4 GPU**.
+3. Colab → key icon → add `LLM_API_KEY` (Gemini) with **Notebook access** on. Not needed if you only
+   smoke-test with the bundled seed.
+4. Run cells top to bottom:
+   * **Setup** mounts Drive and puts `m2` + `m4` on `sys.path`.
+   * **Data** generates ~1200 examples (resumable; ~6 min at 8 RPM).
+   * **Train + export** — keep the cell alive; ~10–15 min on a T4. Artifacts go to
+     `MyDrive/rafiq/work/emotion_m4/`, the 650 MB fp32 checkpoints stay on `/content`.
+   * **Runtime smoke test** loads the INT8 model and asserts the crisis routing.
+5. Optional: hand-label ~100 messages as `work/holdout.jsonl`, then add
+   `val_data=WORK / 'holdout.jsonl'` to `TrainConfig` and re-run training for an honest score.
+
+### Local check (no GPU, no model)
+
+```powershell
+# from the project root so `arabic.py` is importable
+python -m pytest m4\test_m4.py -q
+python m4\emotions.py              # demo of crisis routing + post-processing
+python m4\make_seed_data.py --dry-run
+```
+
+## Backend contract (M5)
+
+```python
+from emotions import EmotionClassifier, CRISIS_ADDENDUM, CRISIS_LLM_HINT
+
+clf = EmotionClassifier(os.environ["EMOTION_MODEL_DIR"], threads=2)  # ~45 MB, CPU
+signal = clf.classify(user_text)
+
+if signal.crisis.triggered:          # critical OR elevated
+    prompt_hint = CRISIS_LLM_HINT    # keep the reply short, warm, no verse-as-fix
+    # ... stream the compassionate reply, then append CRISIS_ADDENDUM verbatim
+elif signal.is_broad:                # stub or low confidence
+    ...                              # ask ONE gentle clarifying question, no retrieval
+else:
+    ...                              # hybrid retrieval on signal.top_emotion / needs
+
+# final SSE event: {"type": "metadata", "detected_state": signal.metadata(), "verses": [...], ...}
+```
+
+`signal.metadata()` is JSON-safe and already contains `emotions[]`, `needs[]`, `crisis.level`,
+`crisis.hits[]`, `is_broad`. Verses/commentaries must still come from the retrieved DB rows only.
+
+Model directory layout consumed by `EmotionClassifier`:
+
+```
+emotion_m4/
+├── model_int8.onnx        ~45 MB
+├── tokenizer/tokenizer.json
+├── thresholds.json        per-label thresholds tuned on validation
+├── labels.json            label order baked into the graph
+└── manifest.json          parity, latency, checksums
+```
+
+## Known limitations (read before shipping)
+
+* **Export path differs from the brief's "via optimum".** `optimum`'s ONNX exporter targets a single
+  `ForSequenceClassification` head; this model has two custom heads (emotion + needs), so the export
+  uses `torch.onnx.export` + `onnxruntime.quantization.quantize_dynamic`. The delivered artifact is
+  the same ONNX INT8 graph, with an explicit fp32 parity check and INT8 drift metric.
+* **Weak labels.** LLM-generated labels are noisy. The training report's macro-F1 is computed on the
+  same split used to tune thresholds, so it is optimistic. A hand-labeled holdout is required before
+  making accuracy claims.
+* **Crisis detection is a heuristic.** The phrase lists cover common Egyptian/MSA ideation and
+  despair patterns, with negation and religious-hope filters; they are not a clinical instrument.
+  A licensed mental-health professional should review `CRISIS_ADDENDUM` and the phrase lists before
+  release. False positives are preferred to false negatives.
+* **Thresholds** are per-label and tuned on a small validation split; re-tune after adding data.
+* **Latency** in `manifest.json` is measured on the training machine (CPU). Re-measure on the HF
+  Space's 2 vCPU before locking the "~30 ms" figure.
+* MARBERTv2 has a ~128k token vocabulary; the INT8 export is ~45 MB and the HF Space loads it once at
+  startup.

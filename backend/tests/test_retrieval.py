@@ -1,0 +1,185 @@
+"""Retrieval tests: RRF fusion, commentary join, sermon filter fallback, degradation."""
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+from app.services.embedder import vector_literal
+from app.services.repository import Repository
+from app.services.reranker import NoopReranker
+from app.services.retriever import RetrievalError, RetrievalService, rrf_fuse
+from tests.fakes import make_settings
+
+
+def _verse_row(verse_id: str, *, book: str = "متى", chapter: int = 11,
+               verse_num: int = 28, text: str = "نص الآية", score: float = 0.9) -> dict:
+    return {
+        "id": verse_id,
+        "book_code": verse_id.split("-")[0],
+        "chapter": chapter,
+        "verse_num": verse_num,
+        "text_diacritized": text,
+        "book_name_ar": book,
+        "score": score,
+    }
+
+
+def _sermon_row(chunk_id: int = 7) -> dict:
+    return {
+        "chunk_id": chunk_id,
+        "sermon_id": 4,
+        "start_sec": 754.0,
+        "end_sec": 844.0,
+        "transcript": "الكلام عن ربنا القريب من المتعبين.",
+        "emotion_tags": ["burnout"],
+        "topic_tags": ["hope"],
+        "title": "العظة على الجبل",
+        "audio_url": "https://pub-example.r2.dev/sermons/rafiq/abc.opus",
+        "speaker": "أبونا بولس جورج",
+        "score": 0.8,
+    }
+
+
+class FakeEmbedder:
+    _DEFAULT = object()
+
+    def __init__(self, vector=_DEFAULT):
+        self.vector = tuple([0.1] * 1024) if vector is FakeEmbedder._DEFAULT else vector
+        self.calls = 0
+
+    async def encode(self, text: str) -> tuple[float, ...] | None:
+        self.calls += 1
+        return self.vector
+
+
+class FakeRepo:
+    def __init__(self, *, vector_rows=(), fts_rows=(), sermon_vector_rows=(),
+                 sermon_fts_rows=(), commentary_rows=()):
+        self.vector_rows = list(vector_rows)
+        self.fts_rows = list(fts_rows)
+        self.sermon_vector_rows = list(sermon_vector_rows)
+        self.sermon_fts_rows = list(sermon_fts_rows)
+        self.commentary_rows = list(commentary_rows)
+        self.calls: list[tuple] = []
+
+    def search_verses_vector(self, vector: str, limit: int) -> list[dict]:
+        self.calls.append(("verses_vector", limit))
+        return list(self.vector_rows)
+
+    def search_verses_fts(self, query: str, limit: int) -> list[dict]:
+        self.calls.append(("verses_fts", query, limit))
+        return list(self.fts_rows)
+
+    def search_sermons_vector(self, vector: str, limit: int, emotions=()) -> list[dict]:
+        self.calls.append(("sermons_vector", limit, list(emotions)))
+        return list(self.sermon_vector_rows)
+
+    def search_sermons_fts(self, query: str, limit: int, emotions=()) -> list[dict]:
+        self.calls.append(("sermons_fts", query, limit, list(emotions)))
+        return list(self.sermon_fts_rows)
+
+    def fetch_commentaries(self, verse_ids) -> list[dict]:
+        self.calls.append(("commentaries", list(verse_ids)))
+        return list(self.commentary_rows)
+
+
+def test_rrf_fusion_order_is_stable_and_deduplicated():
+    hits = rrf_fuse([["a", "b"], ["b", "c"]], k=60)
+    assert [hit.key for hit in hits] == ["b", "a", "c"]
+    assert len(hits) == 3
+    assert rrf_fuse([[], []]) == []
+
+
+def test_vector_literal_format():
+    assert vector_literal((0.5, -1.0)) == "[0.5,-1]"
+
+
+def test_retrieve_fuses_vector_and_fts_and_joins_commentaries():
+    settings = make_settings(top_verses=3, max_commentaries_per_verse=2)
+    repo = FakeRepo(
+        vector_rows=[_verse_row("MAT-11-28", text="نص متى"),
+                     _verse_row("PSA-23-1", book="المزامير", chapter=23, verse_num=1, text="نص مزمور")],
+        fts_rows=[_verse_row("PSA-23-1", book="المزامير", chapter=23, verse_num=1, text="نص مزمور"),
+                  _verse_row("JHN-3-16")],
+        sermon_vector_rows=[_sermon_row(7)],
+        sermon_fts_rows=[_sermon_row(7)],
+        commentary_rows=[{
+            "verse_id": "PSA-23-1",
+            "father": "أبونا تادرس يعقوب ملطي",
+            "source_book": "تفسير المزامير",
+            "content": "الراعي الصالح يعتني بالخروف الجريح.",
+        }],
+    )
+    service = RetrievalService(repo, FakeEmbedder(), NoopReranker(), settings)
+    result = asyncio.run(service.retrieve(query_text="مش عارف أعمل إيه", emotions=["burnout"]))
+
+    assert [verse.id for verse in result.verses] == ["PSA-23-1", "MAT-11-28", "JHN-3-16"]
+    assert result.verses[0].commentaries[0].father == "أبونا تادرس يعقوب ملطي"
+    assert result.verses[1].commentaries == []
+    assert result.sermons and result.sermons[0].chunk_id == 7
+    assert result.sermons[0].start_sec == 754.0
+    assert result.degraded is False
+    assert ("sermons_vector", 20, ["burnout"]) in repo.calls
+    assert ("commentaries", ["PSA-23-1", "MAT-11-28", "JHN-3-16"]) in repo.calls
+
+
+def test_embedding_failure_degrades_to_fts_only():
+    settings = make_settings(top_verses=2)
+    repo = FakeRepo(fts_rows=[_verse_row("MAT-11-28")])
+    service = RetrievalService(repo, FakeEmbedder(vector=None), NoopReranker(), settings)
+    result = asyncio.run(service.retrieve(query_text="أنا قلقان"))
+    assert "embedding_unavailable" in result.reasons
+    assert result.degraded is True
+    assert not any(call[0] == "verses_vector" for call in repo.calls)
+    assert [verse.id for verse in result.verses] == ["MAT-11-28"]
+
+
+def test_sermon_emotion_filter_falls_back_when_empty():
+    settings = make_settings(top_sermons=2)
+    row = _sermon_row(11)
+
+    class EmotionAwareRepo(FakeRepo):
+        def search_sermons_vector(self, vector, limit, emotions=()):
+            self.calls.append(("sermons_vector", limit, list(emotions)))
+            return [] if emotions else [row]
+
+        def search_sermons_fts(self, query, limit, emotions=()):
+            self.calls.append(("sermons_fts", query, limit, list(emotions)))
+            return [] if emotions else [row]
+
+    repo = EmotionAwareRepo()
+    service = RetrievalService(repo, FakeEmbedder(), NoopReranker(), settings)
+    result = asyncio.run(service.retrieve(query_text="قلقان", emotions=["anxiety"]))
+    assert "emotion_filter_fallback" in result.reasons
+    assert [sermon.chunk_id for sermon in result.sermons] == [11]
+
+
+def test_missing_database_configuration_raises():
+    settings = make_settings(database_url="")
+    service = RetrievalService(FakeRepo(), FakeEmbedder(), NoopReranker(), settings)
+    with pytest.raises(RetrievalError):
+        asyncio.run(service.retrieve(query_text="أنا مدايق"))
+
+
+def test_repository_without_dsn_raises_unavailable():
+    settings = make_settings(database_url="")
+    with pytest.raises(Exception):
+        Repository(settings).search_verses_fts("قلق", 5)
+
+
+def test_sermon_list_sql_uses_valid_and_clauses(monkeypatch):
+    repo = Repository(make_settings())
+    captured: dict = {}
+
+    def fake_fetch(sql: str, params):
+        captured["sql"] = sql
+        captured["params"] = list(params)
+        return []
+
+    monkeypatch.setattr(repo, "_fetch", fake_fetch)
+    repo.list_sermons(10, emotion="burnout", topic="hope")
+
+    assert captured["sql"].count("and exists") == 2
+    assert "where s.audio_url <> ''" in captured["sql"]
+    assert captured["params"] == ["burnout", "hope", 10]

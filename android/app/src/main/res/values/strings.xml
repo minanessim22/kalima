@@ -1,0 +1,113 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">رفيق</string>
+    <string name="app_tagline">مرافقك الروحي</string>
+
+    <string name="nav_chat">المحادثة</string>
+    <string name="nav_bible">الكتاب</string>
+    <string name="nav_sermons">العظات</string>
+    <string name="nav_journal">الدفتر</string>
+
+    <string name="chat_title">رفيق</string>
+    <string name="chat_new_chat">محادثة جديدة</string>
+    <string name="chat_new_dialog_title">نبدأ من جديد؟</string>
+    <string name="chat_new_dialog_body">المحادثة الحالية هتتقفل من الشاشة. الحفظ في الدفتر مش هيتأثر.</string>
+    <string name="chat_input_hint">اكتب اللي جواك…</string>
+    <string name="chat_send">إرسال</string>
+    <string name="chat_stop">إيقاف</string>
+    <string name="chat_empty_title">أنا هنا أسمعك</string>
+    <string name="chat_empty_body">من غير استعجال، احكي اللي تعبك أو فرحك. ممكن نبدأ من أي حاجة.</string>
+    <string name="chat_suggestion_1">أنا مدايق من الشغل</string>
+    <string name="chat_suggestion_2">حاسس بوحدة ومش عارف أتكلم</string>
+    <string name="chat_suggestion_3">محتاج أطمن قلبي شوية</string>
+    <string name="chat_assistant_label">رفيق</string>
+    <string name="chat_interrupted">الرد اتوقف قبل ما يكمل.</string>
+    <string name="chat_error_retry">جرّب تاني</string>
+    <string name="degraded_note">الرد دلوقتي من غير بعض المراجع. جرّب تاني بعد شوية لو حبيت.</string>
+
+    <string name="status_thinking">بسمعك…</string>
+    <string name="status_retrieving">بدور على آيات وعظات تناسب اللي بتحس بيه…</string>
+    <string name="status_waking">بنصحّي الخادم… أول تشغيل ممكن ياخد دقيقة</string>
+    <string name="status_streaming">بكتب…</string>
+
+    <string name="verse_commentaries">شروح الآباء (%1$d)</string>
+    <string name="verse_save">حفظ الآية</string>
+    <string name="verse_open">فتح في الكتاب</string>
+    <string name="commentary_save">حفظ الشرح</string>
+    <string name="commentary_source">المصدر: %1$s</string>
+
+    <string name="sermon_play">شغّل العظة</string>
+    <string name="sermon_play_at">شغّل من %1$s</string>
+    <string name="sermon_saved">اتحفظت في الدفتر</string>
+    <string name="sermon_moment">لحظة من عظة</string>
+
+    <string name="crisis_title">إحنا معاك</string>
+    <string name="crisis_body_fallback">أنت مش لوحدك. اتكلم حالًا مع أب اعترافك أو كاهن الكنيسة، ولو الخطر قريب منك اطلب مساعدة متخصص صحة نفسية.</string>
+    <string name="crisis_help">اتكلم حالًا مع أب اعترافك أو كاهن الكنيسة. ولو الخطر قريب منك، اطلب مساعدة متخصص صحة نفسية أو اذهب لأقرب طوارئ.</string>
+    <string name="crisis_note">الرسالة دي مش بديل عن حد بشري يسندك.</string>
+
+    <string name="bible_title">الكتاب المقدس</string>
+    <string name="bible_search_hint">اكتب المرجع: MAT-11-28</string>
+    <string name="bible_search_action">بحث</string>
+    <string name="bible_recent">آيات زرتها مؤخرًا</string>
+    <string name="bible_offline">نسخة محفوظة على الجهاز</string>
+    <string name="bible_refresh">تحديث</string>
+    <string name="bible_empty_title">ابحث عن آية</string>
+    <string name="bible_empty_body">اكتب مرجع زي MAT-11-28 أو افتح آية من المحادثة أو من الدفتر.</string>
+    <string name="bible_not_found">الآية مش موجودة في قاعدة البيانات.</string>
+    <string name="bible_invalid_ref">صيغة المرجع غلط. المثال الصحيح: MAT-11-28</string>
+    <string name="bible_error">حصلت مشكلة في تحميل الآية. جرّب تاني.</string>
+    <string name="bible_commentaries_title">شروح الآباء</string>
+    <string name="bible_no_commentaries">مفيش شروح متاحة للآية دي.</string>
+
+    <string name="sermons_title">عظات حسب الحالة</string>
+    <string name="sermons_mood">الحالة</string>
+    <string name="sermons_topic">الموضوع</string>
+    <string name="sermons_all">الكل</string>
+    <string name="sermons_empty">مفيش عظات للاختيار ده. جرّب حالة أو موضوع تاني.</string>
+    <string name="sermons_error">حصلت مشكلة في تحميل العظات. جرّب تاني.</string>
+    <string name="sermons_duration">المدة: %1$s</string>
+
+    <string name="journal_title">دفتر التعزية</string>
+    <string name="journal_filter_all">الكل</string>
+    <string name="journal_filter_verses">آيات</string>
+    <string name="journal_filter_commentaries">شروح</string>
+    <string name="journal_filter_sermons">عظات</string>
+    <string name="journal_empty_title">الدفتر لسه فاضي</string>
+    <string name="journal_empty_body">احفظ آية أو شرح أو لحظة من عظة وارجع لها في أي وقت.</string>
+    <string name="journal_delete">حذف</string>
+    <string name="journal_deleted">اتحذفت من الدفتر</string>
+    <string name="journal_error">حصلت مشكلة في الدفتر. جرّب تاني.</string>
+    <string name="journal_open">فتح</string>
+    <string name="journal_type_verse">آية</string>
+    <string name="journal_type_commentary">شرح</string>
+    <string name="journal_type_sermon">عظة</string>
+
+    <string name="player_playing">بيعزف</string>
+    <string name="player_close">إغلاق المشغّل</string>
+    <string name="player_pause">إيقاف مؤقت</string>
+    <string name="player_resume">تشغيل</string>
+    <string name="player_loading">بيحمّل…</string>
+
+    <string name="common_retry">جرّب تاني</string>
+    <string name="common_cancel">إلغاء</string>
+    <string name="common_ok">تمام</string>
+    <string name="common_close">إغلاق</string>
+    <string name="common_save">حفظ</string>
+    <string name="common_saved">اتحفظ</string>
+    <string name="common_error">حصلت مشكلة. جرّب تاني.</string>
+    <string name="common_offline">مش متصل دلوقتي</string>
+
+    <string name="cd_play">تشغيل</string>
+    <string name="cd_pause">إيقاف مؤقت</string>
+    <string name="cd_save">حفظ</string>
+    <string name="cd_delete">حذف</string>
+    <string name="cd_refresh">تحديث</string>
+    <string name="cd_close">إغلاق</string>
+    <string name="cd_search">بحث</string>
+    <string name="cd_send">إرسال</string>
+    <string name="cd_new_chat">محادثة جديدة</string>
+    <string name="cd_expand">عرض الشروح</string>
+    <string name="cd_collapse">إخفاء الشروح</string>
+</resources>
+
