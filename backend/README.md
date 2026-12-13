@@ -1,6 +1,5 @@
 ---
-title: Rafiq Pastoral API
-emoji: "🕊️"
+title: Kalima Pastoral API
 colorFrom: indigo
 colorTo: blue
 sdk: docker
@@ -8,9 +7,11 @@ app_port: 7860
 pinned: false
 ---
 
-# Rafiq Pastoral API — M5
+# Kalima Backend (M5) — FastAPI + LangGraph
 
-FastAPI + LangGraph backend for the **Spiritual AI Companion** (Rafiq). It turns a
+Part of [Kalima](../README.md). This README covers the M5 API and its HF Spaces deployment.
+
+FastAPI + LangGraph backend for **Kalima**. It turns a
 user's Egyptian-Arabic / MSA message into a streaming, grounded pastoral reply:
 
 ```
@@ -420,7 +421,8 @@ backend/
 
 ## What M5 deliberately does not do yet
 
-* No Android app (M6) and no push notifications.
+* The M6 client is implemented in [android/README.md](../android/README.md); this README
+  covers the API only. Push notifications are not implemented.
 * Session memory is process-local TTL (no Redis/Postgres); restarts clear it.
 * No output-side scripture-leak filter; the client contract is to render scripture
   only from `metadata.verses[]`.
@@ -428,6 +430,6 @@ backend/
   embedding search yet.
 * No streaming of the LLM's reasoning/tool calls; only pastoral text + metadata.
 
-Next milestone: **M6 — Kotlin/Compose client**: SSE chat UI, Bible reader with
-multi-father commentary tabs, mood/topic sermon browser, Room read-through cache,
-and Media3 playback that seeks to `start_sec`.
+Android client: [android/README.md](../android/README.md) — SSE chat, Bible reader with
+multi-father commentary tabs, mood/topic sermon browser, Room read-through cache, and
+Media3 playback that seeks to `start_sec`.

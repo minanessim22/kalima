@@ -1,4 +1,7 @@
-# M4 — Emotion classifier (MARBERTv2 → ONNX INT8)
+# Kalima M4 — Emotion Classifier (MARBERTv2 → ONNX INT8)
+
+Part of [Kalima](../README.md). This module supplies the emotion/needs signal and the
+deterministic crisis guardrail used by the M5 backend.
 
 This is the missing **NB2** of the three-notebook pipeline.
 
@@ -8,8 +11,8 @@ This is the missing **NB2** of the three-notebook pipeline.
 | M2 | `002_sources.sql`, `books.py`, `chunking.py`, `ingest_bible.py`, `ingest_sermons.py`, `test_m2.py`, `NB1_Ingestion_and_Whisper.ipynb` | done |
 | M3 | `tagging.py`, `embed_index.py`, `test_m3.py`, `NB3_Tagging_and_Embeddings.ipynb` | done |
 | **M4** | **`emotions.py`, `train_emotion.py`, `export_onnx.py`, `make_seed_data.py`, `seed_examples.jsonl`, `test_m4.py`, `NB2_Emotion_MARBERT_ONNX.ipynb`** | **this milestone** |
-| M5 | FastAPI + LangGraph empathy state machine (HF Spaces) | next |
-| M6 | Android client (Kotlin / Compose) | later |
+| M5 | FastAPI + LangGraph empathy state machine (HF Spaces) | done — [backend](../backend/README.md) |
+| M6 | Android client (Kotlin / Compose) | done — [android](../android/README.md) |
 
 **Why M4 now:** M5's `ClassifyState` node needs a deterministic emotion/needs classifier and a
 crisis guardrail. Nothing in M1–M3 produces them, and a keyword list is not production-grade.
@@ -58,7 +61,8 @@ crisis guardrail. Nothing in M1–M3 produces them, and a keyword list is not pr
 ### Local check (no GPU, no model)
 
 ```powershell
-# from the project root so `arabic.py` is importable
+# From the project root. Both paths are needed: root for arabic.py and m4/ for emotions.py.
+$env:PYTHONPATH = "$(Get-Location);$(Get-Location)\m4"
 python -m pytest m4\test_m4.py -q
 python m4\emotions.py              # demo of crisis routing + post-processing
 python m4\make_seed_data.py --dry-run

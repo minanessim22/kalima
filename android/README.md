@@ -1,7 +1,13 @@
-# Rafiq — Android client (M6)
+# Kalima Android Client (M6)
 
-Cloud-first Kotlin/Jetpack Compose thin client for the **Rafiq** pastoral companion.
+Part of [Kalima](../README.md).
+
+Cloud-first Kotlin/Jetpack Compose thin client for the **Kalima** pastoral companion.
 It talks only to the M5 backend over HTTPS and keeps a local Room cache/journal.
+
+> **Legacy identifiers:** the current build still uses the Android package `com.rafiq.app`,
+> app label `رفيق`, Gradle properties `rafiq.baseUrl` / `rafiq.apiKey`, and `Rafiq*` class
+> names. The documentation brand is Kalima; a code/package rename is tracked as roadmap work.
 
 | | |
 |---|---|
