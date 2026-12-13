@@ -1,6 +1,8 @@
 import json, tempfile, pathlib, pytest
+from pathlib import Path
 from chunking import Segment, chunk_segments
 from ingest_bible import load_and_validate, ValidationError
+import ingest_sermons as isr
 
 def test_chunk_bounds():
     segs = [Segment(i*5, i*5+5, " ".join(["كلمة"]*40)) for i in range(40)]
@@ -20,3 +22,122 @@ def test_bible_ok_and_dupe():
         load_and_validate(_w(ok + ok))
     with pytest.raises(ValidationError):
         load_and_validate(_w([{"book_code":"XXX","chapter":1,"verse":1,"text_diacritized":"ا"}]))
+
+
+def _audio(directory: Path, name: str, info: dict | None = None) -> Path:
+    path = directory / name
+    path.write_bytes(b"fake audio bytes")
+    if info is not None:
+        (directory / f"{path.stem}.info.json").write_text(
+            json.dumps(info, ensure_ascii=False), encoding="utf-8")
+    return path
+
+
+def test_local_episode_discovery_pairs_by_filename_and_id(tmp_path):
+    audio_dir = tmp_path / "audio_in"
+    audio_dir.mkdir()
+    _audio(audio_dir, "abc123.opus", {
+        "id": "abc123", "title": "عظة عن الشغل",
+        "webpage_url": "https://www.youtube.com/watch?v=abc123", "duration": 125.4,
+    })
+    # Default yt-dlp title naming; info file is a different stem but the id is in the title.
+    (audio_dir / "Sermon [xyz789].mp3").write_bytes(b"fake audio bytes")
+    (audio_dir / "xyz789.info.json").write_text(json.dumps({
+        "id": "xyz789", "title": "عظة تانية",
+        "webpage_url": "https://youtu.be/xyz789", "duration": "60",
+    }, ensure_ascii=False), encoding="utf-8")
+    _audio(audio_dir, "orphan.m4a")
+    (audio_dir / "notes.txt").write_text("not audio", encoding="utf-8")
+
+    episodes = isr.find_local_episodes(audio_dir)
+    by_name = {episode.audio.name: episode for episode in episodes}
+    assert set(by_name) == {"abc123.opus", "Sermon [xyz789].mp3", "orphan.m4a"}
+    assert by_name["abc123.opus"].info["id"] == "abc123"
+    assert by_name["Sermon [xyz789].mp3"].info["id"] == "xyz789"
+    assert by_name["orphan.m4a"].info is None
+
+
+def test_episode_meta_and_content_types(tmp_path):
+    episode = isr.LocalEpisode(
+        audio=Path("abc123.opus"),
+        info={
+            "id": "abc123", "title": "عظة", "duration": "125.4",
+            "webpage_url": "https://www.youtube.com/watch?v=abc123",
+        },
+    )
+    meta = isr.episode_meta(episode)
+    assert meta == {
+        "youtube_id": "abc123",
+        "title": "عظة",
+        "source_url": "https://www.youtube.com/watch?v=abc123",
+        "duration_sec": 125,
+    }
+    assert isr.content_type_for(Path("x.opus")) == "audio/ogg"
+    assert isr.content_type_for(Path("x.mp3")) == "audio/mpeg"
+    assert isr.content_type_for(Path("x.m4a")) == "audio/mp4"
+    assert isr.content_type_for(Path("x.wav")) == "application/octet-stream"
+    with pytest.raises(ValueError):
+        isr.episode_meta(isr.LocalEpisode(audio=Path("x.opus"), info=None))
+    with pytest.raises(ValueError):
+        isr.episode_meta(isr.LocalEpisode(audio=Path("x.opus"), info={"title": "no id"}))
+
+
+def test_ingest_local_orchestrates_metadata_upload_and_save(monkeypatch, tmp_path):
+    audio_dir = tmp_path / "audio_in"
+    audio_dir.mkdir()
+    _audio(audio_dir, "abc123.opus", {
+        "id": "abc123", "title": "عظة محلية",
+        "webpage_url": "https://www.youtube.com/watch?v=abc123", "duration": 125,
+    })
+    _audio(audio_dir, "orphan.m4a")  # missing info -> one failed entry
+    monkeypatch.setenv("DATABASE_URL", "postgresql://fake:fake@localhost:5432/fake")
+
+    calls: list[tuple] = []
+    fake_model = object()
+
+    def fake_transcribe(audio, cache, model):
+        calls.append(("transcribe", audio.name, cache.name, model))
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        return [Segment(0.0, 5.0, "كلمة"), Segment(5.0, 10.0, "كلمة تانية")]
+
+    def fake_upload(path, key):
+        calls.append(("upload", path.name, key))
+        return f"https://pub.example/{key}"
+
+    def fake_save(meta, audio_url, chunks, speaker_slug, dsn):
+        calls.append(("save", meta, audio_url, len(chunks), speaker_slug, dsn))
+        return 77
+
+    monkeypatch.setattr(isr, "transcribe", fake_transcribe)
+    monkeypatch.setattr(isr, "upload_r2", fake_upload)
+    monkeypatch.setattr(isr, "save_sermon", fake_save)
+
+    report = isr.ingest_local(
+        audio_dir, "fr_boulos_george", tmp_path / "work", whisper_model=fake_model)
+    assert report["ok_count"] == 1
+    assert report["failed_count"] == 1
+    assert report["ok"][0]["youtube_id"] == "abc123"
+    assert report["ok"][0]["sermon_id"] == 77
+    assert report["ok"][0]["chunks"] == 1
+
+    transcribe_call = next(call for call in calls if call[0] == "transcribe")
+    assert transcribe_call[1] == "abc123.opus"
+    assert transcribe_call[2] == "abc123.json"
+    assert transcribe_call[3] is fake_model
+    upload_call = next(call for call in calls if call[0] == "upload")
+    assert upload_call == (
+        "upload", "abc123.opus", "sermons/fr_boulos_george/abc123.opus")
+    save_call = next(call for call in calls if call[0] == "save")
+    assert save_call[1]["title"] == "عظة محلية"
+    assert save_call[2] == "https://pub.example/sermons/fr_boulos_george/abc123.opus"
+    assert save_call[3] == 1
+    assert save_call[4] == "fr_boulos_george"
+
+
+def test_ingest_local_requires_database_and_audio(monkeypatch, tmp_path):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    with pytest.raises(RuntimeError):
+        isr.ingest_local(tmp_path, "fr_boulos_george", tmp_path / "work", whisper_model=None)
+    monkeypatch.setenv("DATABASE_URL", "postgresql://fake:fake@localhost:5432/fake")
+    with pytest.raises(FileNotFoundError):
+        isr.ingest_local(tmp_path, "fr_boulos_george", tmp_path / "work", whisper_model=None)
