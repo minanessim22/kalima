@@ -36,7 +36,7 @@ def _audio(directory: Path, name: str, info: dict | None = None) -> Path:
 def test_local_episode_discovery_pairs_by_filename_and_id(tmp_path):
     audio_dir = tmp_path / "audio_in"
     audio_dir.mkdir()
-    _audio(audio_dir, "abc123.opus", {
+    _audio(audio_dir, "abc123.webm", {
         "id": "abc123", "title": "عظة عن الشغل",
         "webpage_url": "https://www.youtube.com/watch?v=abc123", "duration": 125.4,
     })
@@ -51,8 +51,8 @@ def test_local_episode_discovery_pairs_by_filename_and_id(tmp_path):
 
     episodes = isr.find_local_episodes(audio_dir)
     by_name = {episode.audio.name: episode for episode in episodes}
-    assert set(by_name) == {"abc123.opus", "Sermon [xyz789].mp3", "orphan.m4a"}
-    assert by_name["abc123.opus"].info["id"] == "abc123"
+    assert set(by_name) == {"abc123.webm", "Sermon [xyz789].mp3", "orphan.m4a"}
+    assert by_name["abc123.webm"].info["id"] == "abc123"
     assert by_name["Sermon [xyz789].mp3"].info["id"] == "xyz789"
     assert by_name["orphan.m4a"].info is None
 
@@ -72,6 +72,7 @@ def test_episode_meta_and_content_types(tmp_path):
         "source_url": "https://www.youtube.com/watch?v=abc123",
         "duration_sec": 125,
     }
+    assert isr.content_type_for(Path("x.webm")) == "audio/webm"
     assert isr.content_type_for(Path("x.opus")) == "audio/ogg"
     assert isr.content_type_for(Path("x.mp3")) == "audio/mpeg"
     assert isr.content_type_for(Path("x.m4a")) == "audio/mp4"
@@ -82,10 +83,54 @@ def test_episode_meta_and_content_types(tmp_path):
         isr.episode_meta(isr.LocalEpisode(audio=Path("x.opus"), info={"title": "no id"}))
 
 
+def test_transcode_to_opus_uses_48k_mono_opus(monkeypatch, tmp_path):
+    source = tmp_path / "input.webm"
+    source.write_bytes(b"source bytes")
+    destination = tmp_path / "work" / "audio" / "abc123.opus"
+    calls: dict = {}
+
+    class Result:
+        returncode = 0
+        stderr = ""
+
+    def fake_run(command, **kwargs):
+        calls["command"] = command
+        calls["kwargs"] = kwargs
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(b"fake opus")
+        return Result()
+
+    monkeypatch.setattr(isr.subprocess, "run", fake_run)
+    assert isr.transcode_to_opus(source, destination) == destination
+    assert destination.read_bytes() == b"fake opus"
+    command = calls["command"]
+    assert command[0] == "ffmpeg"
+    assert command[command.index("-i") + 1] == str(source)
+    assert command[command.index("-ac") + 1] == "1"
+    assert command[command.index("-ar") + 1] == "48000"
+    assert command[command.index("-c:a") + 1] == "libopus"
+    assert command[command.index("-b:a") + 1] == "48k"
+    assert command[-1] == str(destination)
+    assert calls["kwargs"]["capture_output"] is True
+
+
+def test_transcode_to_opus_reports_ffmpeg_failure(monkeypatch, tmp_path):
+    source = tmp_path / "bad.webm"
+    source.write_bytes(b"not audio")
+
+    class Result:
+        returncode = 1
+        stderr = "invalid data found"
+
+    monkeypatch.setattr(isr.subprocess, "run", lambda *args, **kwargs: Result())
+    with pytest.raises(RuntimeError, match="ffmpeg failed"):
+        isr.transcode_to_opus(source, tmp_path / "bad.opus")
+
+
 def test_ingest_local_orchestrates_metadata_upload_and_save(monkeypatch, tmp_path):
     audio_dir = tmp_path / "audio_in"
     audio_dir.mkdir()
-    _audio(audio_dir, "abc123.opus", {
+    _audio(audio_dir, "abc123.webm", {
         "id": "abc123", "title": "عظة محلية",
         "webpage_url": "https://www.youtube.com/watch?v=abc123", "duration": 125,
     })
@@ -94,6 +139,12 @@ def test_ingest_local_orchestrates_metadata_upload_and_save(monkeypatch, tmp_pat
 
     calls: list[tuple] = []
     fake_model = object()
+
+    def fake_transcode(source, destination):
+        calls.append(("transcode", source.name, destination.name))
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(b"opus")
+        return destination
 
     def fake_transcribe(audio, cache, model):
         calls.append(("transcribe", audio.name, cache.name, model))
@@ -108,6 +159,7 @@ def test_ingest_local_orchestrates_metadata_upload_and_save(monkeypatch, tmp_pat
         calls.append(("save", meta, audio_url, len(chunks), speaker_slug, dsn))
         return 77
 
+    monkeypatch.setattr(isr, "transcode_to_opus", fake_transcode)
     monkeypatch.setattr(isr, "transcribe", fake_transcribe)
     monkeypatch.setattr(isr, "upload_r2", fake_upload)
     monkeypatch.setattr(isr, "save_sermon", fake_save)
@@ -116,10 +168,14 @@ def test_ingest_local_orchestrates_metadata_upload_and_save(monkeypatch, tmp_pat
         audio_dir, "fr_boulos_george", tmp_path / "work", whisper_model=fake_model)
     assert report["ok_count"] == 1
     assert report["failed_count"] == 1
+    assert report["ok"][0]["file"] == "abc123.webm"
+    assert report["ok"][0]["opus_file"] == "abc123.opus"
     assert report["ok"][0]["youtube_id"] == "abc123"
     assert report["ok"][0]["sermon_id"] == 77
     assert report["ok"][0]["chunks"] == 1
 
+    transcode_call = next(call for call in calls if call[0] == "transcode")
+    assert transcode_call == ("transcode", "abc123.webm", "abc123.opus")
     transcribe_call = next(call for call in calls if call[0] == "transcribe")
     assert transcribe_call[1] == "abc123.opus"
     assert transcribe_call[2] == "abc123.json"

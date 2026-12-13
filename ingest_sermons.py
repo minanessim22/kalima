@@ -1,15 +1,16 @@
-"""Sermon pipeline: local audio or yt-dlp -> R2 -> faster-whisper -> chunks -> Supabase.
+"""Sermon pipeline: local audio or yt-dlp -> 48 kbps mono Opus -> R2 -> faster-whisper -> chunks -> Supabase.
 
 Preferred path when YouTube blocks Colab IPs: download on your PC with
-`yt-dlp -x --audio-format opus --write-info-json -o "%(id)s.%(ext)s" URL`,
-put the audio + matching `.info.json` in `MyDrive/kalima/audio_in/`, then call
+`yt-dlp -f bestaudio --write-info-json -o "%(id)s.%(ext)s" URL`,
+put the `.webm`/`.opus`/`.mp3`/`.m4a` + matching `.info.json` in
+`MyDrive/kalima/audio_in/`, then call
 `ingest_local(audio_dir, speaker_slug, work_dir, whisper_model)`.
 
 Env: DATABASE_URL, R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY,
      R2_BUCKET, R2_PUBLIC_BASE
 """
 from __future__ import annotations
-import json, logging, os
+import json, logging, os, subprocess
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -25,9 +26,10 @@ CHURCH_TERMS = ("القداس الإلهي، التناول، أب الاعتر�
                 "التسبحة، الألحان، اللحن الكنسي، البابا، الأسقف، القمص، الكاهن")
 INITIAL_PROMPT = "عظة كنسية بالعامية المصرية عن الحياة مع الله. كلمات: " + CHURCH_TERMS
 
-AUDIO_EXTENSIONS = (".opus", ".mp3", ".m4a")
+AUDIO_EXTENSIONS = (".webm", ".opus", ".mp3", ".m4a")
 INFO_SUFFIX = ".info.json"
 CONTENT_TYPES = {
+    ".webm": "audio/webm",
     ".opus": "audio/ogg",
     ".mp3": "audio/mpeg",
     ".m4a": "audio/mp4",
@@ -78,6 +80,28 @@ def transcribe(audio: Path, cache: Path, model=None) -> list[Segment]:
 def content_type_for(path: Path) -> str:
     """Pick the R2 Content-Type from the original audio extension."""
     return CONTENT_TYPES.get(path.suffix.lower(), "application/octet-stream")
+
+
+def transcode_to_opus(source: Path, destination: Path) -> Path:
+    """Convert any input to 48 kbps mono Ogg Opus with ffmpeg (yt-dlp-equivalent)."""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    command = [
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+        "-i", str(source),
+        "-vn", "-ac", "1", "-ar", "48000",
+        "-c:a", "libopus", "-b:a", "48k",
+        "-f", "ogg", str(destination),
+    ]
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, check=False)
+    except FileNotFoundError as error:
+        raise RuntimeError("ffmpeg not found; install ffmpeg before local ingestion") from error
+    if result.returncode != 0:
+        tail = (result.stderr or "").strip()[-800:]
+        raise RuntimeError(f"ffmpeg failed for {source.name}: {tail}")
+    if not destination.exists() or destination.stat().st_size == 0:
+        raise RuntimeError(f"ffmpeg produced no output for {source.name}")
+    return destination
 
 
 def upload_r2(path: Path, key: str, content_type: str | None = None) -> str:
@@ -180,12 +204,13 @@ def ingest_local(audio_dir: str | Path, speaker_slug: str, work_dir: str | Path,
                  whisper_model=None) -> dict:
     """Ingest PC-downloaded sermon audio (no yt-dlp), idempotently.
 
-    For each `.opus`/`.mp3`/`.m4a` plus `.info.json` pair:
+    For each `.webm`/`.opus`/`.mp3`/`.m4a` plus `.info.json` pair:
       1. read metadata (id/title/webpage_url/duration),
-      2. transcribe with the cached faster-whisper wrapper (church prompt),
-      3. semantically chunk (300-450 words) with timestamps,
-      4. upload the original audio to R2,
-      5. upsert `sermons` by `youtube_id` and replace its chunks.
+      2. transcode to 48 kbps mono Opus with ffmpeg,
+      3. transcribe the Opus with the cached faster-whisper wrapper (church prompt),
+      4. semantically chunk (300-450 words) with timestamps,
+      5. upload the normalized Opus to R2,
+      6. upsert `sermons` by `youtube_id` and replace its chunks.
 
     Returns `{"ok": [...], "failed": [...], "ok_count": n, "failed_count": n}`.
     Missing info JSON or a bad file is recorded in `failed` without stopping the batch.
@@ -202,29 +227,33 @@ def ingest_local(audio_dir: str | Path, speaker_slug: str, work_dir: str | Path,
         )
     work.mkdir(parents=True, exist_ok=True)
     (work / "transcripts").mkdir(parents=True, exist_ok=True)
+    (work / "audio").mkdir(parents=True, exist_ok=True)
 
     report: dict = {"ok": [], "failed": []}
     for episode in episodes:
         try:
             meta = episode_meta(episode)
+            opus_path = work / "audio" / f"{meta['youtube_id']}.opus"
+            transcode_to_opus(episode.audio, opus_path)
             cache = work / "transcripts" / f"{meta['youtube_id']}.json"
-            segments = transcribe(episode.audio, cache, whisper_model)
+            segments = transcribe(opus_path, cache, whisper_model)
             chunks = chunk_segments(segments)
             if not chunks:
                 raise ValueError("no speech recognized")
-            key = f"sermons/{speaker_slug}/{meta['youtube_id']}{episode.audio.suffix.lower()}"
-            audio_url = upload_r2(episode.audio, key)
+            key = f"sermons/{speaker_slug}/{meta['youtube_id']}.opus"
+            audio_url = upload_r2(opus_path, key)
             sermon_id = save_sermon(meta, audio_url, chunks, speaker_slug, dsn)
             entry = {
                 "file": episode.audio.name,
+                "opus_file": opus_path.name,
                 "youtube_id": meta["youtube_id"],
                 "sermon_id": sermon_id,
                 "chunks": len(chunks),
                 "audio_url": audio_url,
             }
             report["ok"].append(entry)
-            log.info("local sermon %s: %s -> %d chunks", sermon_id,
-                     episode.audio.name, len(chunks))
+            log.info("local sermon %s: %s -> %s (%d chunks)", sermon_id,
+                     episode.audio.name, opus_path.name, len(chunks))
         except Exception as error:  # noqa: BLE001 - one bad file must not abort the batch
             log.error("local ingestion failed for %s: %s", episode.audio.name, error)
             report["failed"].append({
