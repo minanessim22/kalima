@@ -42,7 +42,7 @@ crisis guardrail. Nothing in M1–M3 produces them, and a keyword list is not pr
 
 ## Run order (Colab)
 
-1. Put this folder at `MyDrive/rafiq/m4` (keep the existing `m2/` folder — `arabic.py` is imported from it).
+1. Put this folder at `MyDrive/kalima/m4` (keep the existing `m2/` folder — `arabic.py` is imported from it).
 2. Open `NB2_Emotion_MARBERT_ONNX.ipynb` with **Open with → Google Colab**, set **T4 GPU**.
 3. Colab → key icon → add `LLM_API_KEY` (Gemini) with **Notebook access** on. Not needed if you only
    smoke-test with the bundled seed.
@@ -50,7 +50,7 @@ crisis guardrail. Nothing in M1–M3 produces them, and a keyword list is not pr
    * **Setup** mounts Drive and puts `m2` + `m4` on `sys.path`.
    * **Data** generates ~1200 examples (resumable; ~6 min at 8 RPM).
    * **Train + export** — keep the cell alive; ~10–15 min on a T4. Artifacts go to
-     `MyDrive/rafiq/work/emotion_m4/`, the 650 MB fp32 checkpoints stay on `/content`.
+     `MyDrive/kalima/work/emotion_m4/`, the 650 MB fp32 checkpoints stay on `/content`.
    * **Runtime smoke test** loads the INT8 model and asserts the crisis routing.
 5. Optional: hand-label ~100 messages as `work/holdout.jsonl`, then add
    `val_data=WORK / 'holdout.jsonl'` to `TrainConfig` and re-run training for an honest score.

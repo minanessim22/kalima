@@ -31,7 +31,7 @@ the reported macro-F1, hand-label ~100 messages and pass them with ``--val-data`
 
 Usage
 -----
-    python train_emotion.py --data data/generated.jsonl --out /content/drive/MyDrive/rafiq/work/emotion_m4
+    python train_emotion.py --data data/generated.jsonl --out /content/drive/MyDrive/kalima/work/emotion_m4
     python train_emotion.py --data data/generated.jsonl --out /tmp/x --dry-run   # tiny model, 2 steps
 """
 from __future__ import annotations

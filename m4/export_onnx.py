@@ -13,7 +13,7 @@ thresholds.json written by training.
 
 Usage:
     python export_onnx.py --model-path /content/.../best_model.pt \
-                          --out /content/drive/MyDrive/rafiq/work/emotion_m4
+                          --out /content/drive/MyDrive/kalima/work/emotion_m4
 """
 from __future__ import annotations
 
