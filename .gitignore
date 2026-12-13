@@ -37,6 +37,9 @@ htmlcov/
 .python-version
 
 # --- Large model / media binaries (never in Git; use Drive / HF / R2) --------
+# Generated Van Dyck conversion: upload to MyDrive/kalima, never commit.
+vandyck.json
+
 *.onnx
 *.safetensors
 *.bin
