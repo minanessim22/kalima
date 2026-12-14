@@ -1,12 +1,13 @@
-"""Gemini gemini-embedding-001 (1024-d) batch embeddings, checkpointing, HNSW and smoke test.
+"""Jina jina-embeddings-v3 (1024-d) batch embeddings, checkpointing, HNSW and smoke test.
 
-Re-embeds every non-empty verse and sermon chunk, including rows that already hold
-old bge-m3 vectors. No torch, sentence-transformers, GPU or model download is used:
-each batch is a synchronous ``batchEmbedContents`` HTTP call with a persistent client.
+Re-embeds every non-empty sermon chunk and verse, including rows that already hold
+old bge-m3 or Gemini vectors. No torch, sentence-transformers, GPU or model download
+is used: each batch is a synchronous ``POST /v1/embeddings`` with a persistent HTTP
+client, task ``retrieval.passage`` and OpenAI-style ``data[i]["embedding"]`` parsing.
 
 Resuming is safe via an append-only JSONL checkpoint written only AFTER the matching
 DB batch commits. The checkpoint includes model, dimensions, table, id and text hash,
-so old-model entries or changed text are re-embedded. Run NB3 from a CPU runtime.
+so old-model checkpoint entries and changed text are re-embedded. Run NB3 on CPU.
 """
 from __future__ import annotations
 
@@ -18,6 +19,7 @@ import os
 import random
 import re
 import time
+from collections import deque
 from collections.abc import Mapping, Sequence
 from contextlib import nullcontext
 from datetime import datetime, timezone
@@ -28,22 +30,25 @@ import httpx
 
 log = logging.getLogger("embed")
 
-EMBEDDING_MODEL = "gemini-embedding-001"
+EMBEDDING_MODEL = "jina-embeddings-v3"
 EMBEDDING_DIM = 1024
-DEFAULT_API_BASE = "https://generativelanguage.googleapis.com/v1beta"
-TASK_QUERY = "RETRIEVAL_QUERY"
-TASK_DOCUMENT = "RETRIEVAL_DOCUMENT"
-MAX_BATCH_SIZE = 100  # Gemini hard cap for one batchEmbedContents request
+DEFAULT_API_URL = "https://api.jina.ai/v1/embeddings"
+TASK_QUERY = "retrieval.query"
+TASK_DOCUMENT = "retrieval.passage"
+EMBED_ORDER = ("sermon_chunks", "verses")
+MAX_BATCH_SIZE = 100
 MAX_RETRY_WAIT_SECONDS = 300.0
+DEFAULT_RPM = 15.0
+DEFAULT_TPM = 90_000.0  # 10% headroom below Jina free-tier 100,000 TPM
 TARGETS = {"verses": ("id", "text_normalized"), "sermon_chunks": ("id", "transcript_normalized")}
 
 
 class EmbeddingError(RuntimeError):
-    """Gemini embedding call failed permanently or exhausted retries."""
+    """Jina embedding call failed permanently or exhausted retries."""
 
 
 class EmbeddingQuotaExhausted(EmbeddingError):
-    """Daily/quota window exceeded: stop cleanly; the checkpoint is safe to resume."""
+    """Quota window exhausted: stop cleanly; the checkpoint is safe to resume."""
 
 
 class EmbeddingResponseError(EmbeddingError):
@@ -126,12 +131,12 @@ def classify_embed_error(status_code: int, payload: object,
 
 def _error_detail(payload: object, fallback: str = "") -> str:
     if isinstance(payload, dict):
-        err = payload.get("error", payload)
+        err = payload.get("error") or payload.get("detail") or payload.get("message") or payload
         if isinstance(err, dict):
             status = err.get("status")
             message = err.get("message") or err.get("detail") or err
             text = str(message)
-            if status and status not in text:
+            if status and str(status) not in text:
                 text = f"{status}: {text}"
         else:
             text = str(err)
@@ -158,8 +163,8 @@ def _normalize(values: Sequence[float], dimensions: int) -> tuple[float, ...]:
     return tuple(x / norm for x in vector)
 
 
-class GeminiEmbedder:
-    """Synchronous Gemini embedding client for batch re-indexing and smoke tests."""
+class JinaEmbedder:
+    """Synchronous Jina embeddings client with RPM + TPM pacing for re-indexing."""
 
     def __init__(
         self,
@@ -167,72 +172,121 @@ class GeminiEmbedder:
         *,
         model: str = EMBEDDING_MODEL,
         dimensions: int = EMBEDDING_DIM,
-        api_base_url: str = DEFAULT_API_BASE,
+        api_url: str = DEFAULT_API_URL,
         batch_size: int = MAX_BATCH_SIZE,
-        rpm: float = 60.0,
+        rpm: float = DEFAULT_RPM,
+        tpm: float = DEFAULT_TPM,
         timeout_sec: float = 120.0,
         max_retries: int = 5,
         client: httpx.Client | None = None,
         sleep=time.sleep,
         rand=random.uniform,
+        clock=time.monotonic,
     ):
         key = (api_key or "").strip()
         if not key:
-            raise RuntimeError("LLM_API_KEY is not set; add it as a Colab secret")
+            raise RuntimeError("JINA_API_KEY is not set; add it as a Colab secret")
         if not 1 <= int(batch_size) <= MAX_BATCH_SIZE:
             raise ValueError(f"batch_size must be between 1 and {MAX_BATCH_SIZE}")
         if not 1 <= int(dimensions) <= 3072:
             raise ValueError("dimensions must be between 1 and 3072")
+        if rpm < 0 or tpm < 0:
+            raise ValueError("rpm and tpm must be non-negative (0 disables that limiter)")
         self.api_key = key
         self.model = (model or EMBEDDING_MODEL).strip() or EMBEDDING_MODEL
         self.dimensions = int(dimensions)
-        self.api_base_url = ((api_base_url or DEFAULT_API_BASE).strip().rstrip("/"))
+        self.api_url = ((api_url or DEFAULT_API_URL).strip())
         self.batch_size = int(batch_size)
         self.rpm = float(rpm)
+        self.tpm = float(tpm)
         self.timeout_sec = float(timeout_sec)
         self.max_retries = max(0, int(max_retries))
         self._sleep = sleep
         self._rand = rand
+        self._clock = clock
         self._owns_client = client is None
         self._client = client or httpx.Client(
             timeout=httpx.Timeout(self.timeout_sec, connect=15.0), follow_redirects=True)
-        self._last_request = 0.0
+        self._last_request_start: float | None = None
+        self._usage_window: deque[tuple[float, int]] = deque()
+        self._tokens_per_char: float | None = None
 
     def close(self) -> None:
         if self._owns_client:
             self._client.close()
 
-    def __enter__(self) -> "GeminiEmbedder":
+    def __enter__(self) -> "JinaEmbedder":
         return self
 
     def __exit__(self, *exc_info) -> None:
         self.close()
 
-    def _endpoint(self, method: str) -> str:
-        return f"{self.api_base_url}/models/{self.model}:{method}"
-
     def _headers(self) -> dict[str, str]:
-        return {"x-goog-api-key": self.api_key, "Content-Type": "application/json",
+        return {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json",
                 "Accept": "application/json"}
 
-    def _pace(self) -> None:
-        if self.rpm <= 0:
-            return
-        interval = 60.0 / self.rpm
-        wait = interval - (time.monotonic() - self._last_request)
-        if wait > 0:
-            self._sleep(wait)
-        self._last_request = time.monotonic()
+    def _estimate_tokens(self, texts: Sequence[str]) -> int:
+        chars = sum(len(text) for text in texts)
+        if chars <= 0:
+            return 1
+        ratio = self._tokens_per_char if self._tokens_per_char is not None else 0.5
+        return max(1, int(chars * ratio) + len(texts))
 
-    def _post(self, method: str, payload: dict) -> dict:
-        url = self._endpoint(method)
+    def _prune_usage(self, now: float) -> None:
+        while self._usage_window and now - self._usage_window[0][0] >= 60.0:
+            self._usage_window.popleft()
+
+    def _pace(self, estimated_tokens: int) -> None:
+        """Stay under both RPM and the rolling 60-second TPM budget."""
+        if self.rpm > 0 and self._last_request_start is not None:
+            interval = 60.0 / self.rpm
+            wait = interval - (self._clock() - self._last_request_start)
+            if wait > 0:
+                self._sleep(wait)
+        if self.tpm > 0:
+            while True:
+                now = self._clock()
+                self._prune_usage(now)
+                used = sum(tokens for _, tokens in self._usage_window)
+                if not self._usage_window or used + estimated_tokens <= self.tpm:
+                    break
+                oldest = self._usage_window[0][0]
+                wait = max(0.05, 60.0 - (now - oldest) + 0.05)
+                log.info("TPM pacing: waiting %.1fs (used=%d, next≈%d, cap=%d)",
+                         wait, used, estimated_tokens, int(self.tpm))
+                self._sleep(wait)
+        self._last_request_start = self._clock()
+
+    def _record_usage(self, data: dict, texts: Sequence[str]) -> None:
+        usage = data.get("usage") if isinstance(data, dict) else None
+        used = 0
+        if isinstance(usage, dict):
+            for key in ("total_tokens", "prompt_tokens", "input_tokens"):
+                value = usage.get(key)
+                if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+                    used = int(value)
+                    break
+        if used <= 0:
+            used = self._estimate_tokens(texts)
+        chars = sum(len(text) for text in texts)
+        if chars > 0:
+            observed = used / chars
+            self._tokens_per_char = observed if self._tokens_per_char is None else (
+                0.7 * self._tokens_per_char + 0.3 * observed
+            )
+        now = self._clock()
+        self._usage_window.append((now, used))
+        self._prune_usage(now)
+
+    def _post(self, payload: dict, texts: Sequence[str]) -> dict:
+        estimated = self._estimate_tokens(texts)
         for attempt in range(self.max_retries + 1):
-            self._pace()
+            self._pace(estimated)
             try:
-                response = self._client.post(url, json=payload, headers=self._headers())
+                response = self._client.post(self.api_url, json=payload, headers=self._headers())
             except httpx.HTTPError as exc:
                 if attempt >= self.max_retries:
-                    raise EmbeddingError(f"Gemini embedding network error: {type(exc).__name__}: {exc}") from exc
+                    raise EmbeddingError(f"Jina embedding network error: {type(exc).__name__}: {exc}") from exc
                 wait = min(60.0, 2.0 ** attempt) + self._rand(0.0, 1.0)
                 log.warning("embedding network error (%s); retry %d in %.1fs", type(exc).__name__, attempt + 1, wait)
                 self._sleep(wait)
@@ -242,13 +296,14 @@ class GeminiEmbedder:
                     data = response.json()
                 except ValueError as exc:
                     if attempt >= self.max_retries:
-                        raise EmbeddingResponseError("Gemini embedding returned invalid JSON") from exc
+                        raise EmbeddingResponseError("Jina embedding returned invalid JSON") from exc
                     self._sleep(min(60.0, 2.0 ** attempt))
                     continue
                 if isinstance(data, dict) and isinstance(data.get("error"), dict):
                     status_code = int(data["error"].get("code") or response.status_code)
                     payload_err = data
                 else:
+                    self._record_usage(data, texts)
                     return data
             else:
                 status_code = response.status_code
@@ -258,7 +313,7 @@ class GeminiEmbedder:
                     payload_err = response.text
             kind, retry_after = classify_embed_error(status_code, payload_err, response.headers)
             detail = _error_detail(payload_err, response.reason_phrase)
-            message = f"Gemini embedding HTTP {status_code}: {detail}"
+            message = f"Jina embedding HTTP {status_code}: {detail}"
             if kind == "fatal":
                 raise EmbeddingError(message)
             wait = retry_after if retry_after is not None else min(60.0, 2.0 ** attempt) + self._rand(0.0, 1.0)
@@ -270,48 +325,55 @@ class GeminiEmbedder:
                 raise EmbeddingError(message + f" (after {attempt + 1} attempts)")
             log.warning("%s; retry %d in %.1fs", message, attempt + 1, wait)
             self._sleep(max(0.0, wait))
-        raise EmbeddingError("Gemini embedding retries exhausted")
+        raise EmbeddingError("Jina embedding retries exhausted")
 
     @staticmethod
-    def _request(text: str, *, model: str, task_type: str, dimensions: int) -> dict:
+    def _request(text: str, *, model: str, task: str, dimensions: int) -> dict:
         return {
-            "model": f"models/{model}",
-            "content": {"parts": [{"text": text}]},
-            "taskType": task_type,
-            "outputDimensionality": int(dimensions),
+            "model": model,
+            "task": task,
+            "dimensions": int(dimensions),
+            "normalized": True,
+            "input": [text],
         }
 
-    def batch_embed(self, texts: Sequence[str], *, task_type: str = TASK_DOCUMENT) -> list[tuple[float, ...]]:
+    def batch_embed(self, texts: Sequence[str], *, task: str = TASK_DOCUMENT) -> list[tuple[float, ...]]:
         texts = list(texts)
         if not texts:
             return []
         if len(texts) > MAX_BATCH_SIZE:
-            raise ValueError(f"batchEmbedContents accepts at most {MAX_BATCH_SIZE} requests")
-        requests = [self._request(text, model=self.model, task_type=task_type,
-                                  dimensions=self.dimensions) for text in texts]
-        data = self._post("batchEmbedContents", {"requests": requests})
-        embeddings = data.get("embeddings") if isinstance(data, dict) else None
-        if not isinstance(embeddings, list) or len(embeddings) != len(texts):
-            count = len(embeddings) if isinstance(embeddings, list) else type(embeddings).__name__
+            raise ValueError(f"Jina batch accepts at most {MAX_BATCH_SIZE} inputs")
+        payload = {
+            "model": self.model,
+            "task": task,
+            "dimensions": self.dimensions,
+            "normalized": True,
+            "input": texts,
+        }
+        data = self._post(payload, texts)
+        items = data.get("data") if isinstance(data, dict) else None
+        if not isinstance(items, list) or len(items) != len(texts):
+            count = len(items) if isinstance(items, list) else type(items).__name__
             raise EmbeddingResponseError(f"expected {len(texts)} embeddings, got {count}")
-        vectors: list[tuple[float, ...]] = []
-        for item in embeddings:
-            values = item.get("values") if isinstance(item, dict) else None
-            vectors.append(_normalize(values, self.dimensions))
-        return vectors
+        indexed: list[tuple[int, object]] = []
+        for position, item in enumerate(items):
+            if not isinstance(item, dict):
+                raise EmbeddingResponseError("embedding item is not an object")
+            index = item.get("index", position)
+            if not isinstance(index, int) or isinstance(index, bool):
+                raise EmbeddingResponseError("embedding index is not an integer")
+            indexed.append((index, item.get("embedding")))
+        if sorted(index for index, _ in indexed) != list(range(len(texts))):
+            raise EmbeddingResponseError("embedding indices do not match the input batch")
+        return [_normalize(values, self.dimensions) for _, values in sorted(indexed, key=lambda pair: pair[0])]
 
     def embed_query(self, query: str) -> tuple[float, ...]:
-        payload = self._request(query, model=self.model, task_type=TASK_QUERY,
-                                dimensions=self.dimensions)
-        data = self._post("embedContent", payload)
-        item = data.get("embedding") if isinstance(data, dict) else None
-        values = item.get("values") if isinstance(item, dict) else None
-        return _normalize(values, self.dimensions)
+        return self.batch_embed([query], task=TASK_QUERY)[0]
 
 
-def make_embedder(api_key: str | None = None, **kwargs) -> GeminiEmbedder:
-    """Build the Gemini embedder from LLM_API_KEY (or an explicit key)."""
-    return GeminiEmbedder(api_key if api_key is not None else os.environ.get("LLM_API_KEY", ""), **kwargs)
+def make_embedder(api_key: str | None = None, **kwargs) -> JinaEmbedder:
+    """Build the Jina embedder from JINA_API_KEY (or an explicit key)."""
+    return JinaEmbedder(api_key if api_key is not None else os.environ.get("JINA_API_KEY", ""), **kwargs)
 
 
 def _lit(vec: Sequence[float]) -> str:
@@ -348,7 +410,7 @@ def load_checkpoint(path: str | Path | None, *, model: str = EMBEDDING_MODEL,
     return result
 
 
-def embed_table(dsn: str, embedder: GeminiEmbedder, table: str, *, batch: int | None = None,
+def embed_table(dsn: str, embedder: JinaEmbedder, table: str, *, batch: int | None = None,
                 checkpoint: str | Path | None = None, connection_factory=None) -> dict:
     """Embed ALL non-empty rows in ``table``, overwriting old-model vectors.
 
@@ -386,7 +448,7 @@ def embed_table(dsn: str, embedder: GeminiEmbedder, table: str, *, batch: int | 
         with writer_context as checkpoint_file:
             for start in range(0, len(pending), batch_size):
                 part = pending[start:start + batch_size]
-                vectors = embedder.batch_embed([str(text) for _, text, _ in part], task_type=TASK_DOCUMENT)
+                vectors = embedder.batch_embed([str(text) for _, text, _ in part], task=TASK_DOCUMENT)
                 if len(vectors) != len(part):
                     raise EmbeddingResponseError("embedding count differs from input batch")
                 with conn.cursor() as cursor:
@@ -419,21 +481,19 @@ def drop_hnsw(dsn: str) -> None:
 
 
 def build_hnsw(dsn: str) -> None:
-    """Use the DIRECT or session-pooler connection string (not the transaction pooler)."""
+    """Build both HNSW indexes with conservative Supabase Free Tier settings."""
     import psycopg
     with psycopg.connect(dsn, autocommit=True) as c:
         c.execute("set statement_timeout = 0")
-        try:
-            c.execute("set maintenance_work_mem = '128MB'")
-        except psycopg.Error as e:
-            log.warning("could not raise maintenance_work_mem: %s", e)
+        c.execute("set maintenance_work_mem = '64MB'")
+        c.execute("set max_parallel_maintenance_workers = 0")
         c.execute("create index if not exists verses_hnsw on verses using hnsw "
                   "(embedding halfvec_cosine_ops) with (m=16, ef_construction=64)")
         c.execute("create index if not exists chunks_hnsw on sermon_chunks using hnsw "
                   "(embedding halfvec_cosine_ops) with (m=16, ef_construction=64)")
 
 
-def search(dsn: str, embedder: GeminiEmbedder, query: str, k: int = 5) -> dict:
+def search(dsn: str, embedder: JinaEmbedder, query: str, k: int = 5) -> dict:
     import psycopg
     q = _lit(embedder.embed_query(normalize_ar(query)))
     with psycopg.connect(dsn) as c:

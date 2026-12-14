@@ -38,6 +38,7 @@ def make_settings(**overrides: Any) -> Settings:
         warmup_on_start=False,
         rerank_enabled=False,
         hf_token=None,
+        jina_api_key=None,
         hf_emotion_repo_id="",
         llm_model="gemini-3.1-flash-lite",
         log_level="WARNING",

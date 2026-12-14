@@ -1,14 +1,15 @@
-"""Remote Gemini query embeddings for the backend (no local model, no torch).
+"""Remote Jina query embeddings for the backend (no local model, no torch).
 
-The stored 1024-d halfvec vectors are produced by the same ``gemini-embedding-001``
-model at ``outputDimensionality=1024`` via NB3. Queries use ``RETRIEVAL_QUERY`` and
-documents were indexed with ``RETRIEVAL_DOCUMENT``. Gemini returns non-normalized
-vectors for dimensions other than 3072, so every result is L2-normalized here.
+Stored 1024-d halfvec vectors are produced by ``jina-embeddings-v3`` with
+``task=retrieval.passage`` in NB3. Backend queries use ``task=retrieval.query``
+with the same model and dimensions. Jina returns normalized vectors, but every
+result is checked and L2-normalized here as a safety invariant.
 
-* Authentication: ``LLM_API_KEY`` via the ``x-goog-api-key`` header only.
-* Caching, a short failure cooldown, timeouts and bad-payload handling are local.
-* Any failure returns ``None`` so hybrid retrieval automatically falls back to
-  PostgreSQL FTS with reason ``embedding_unavailable``.
+* Authentication: ``JINA_API_KEY`` via ``Authorization: Bearer`` (separate from
+  the Gemini ``LLM_API_KEY`` used only for chat). The key is never logged.
+* Caching (256 queries), a 30 s failure cooldown, timeout and malformed-response
+  handling live here. Any failure returns ``None`` so hybrid retrieval falls back
+  to PostgreSQL FTS with reason ``embedding_unavailable``.
 """
 from __future__ import annotations
 
@@ -22,9 +23,10 @@ from collections import OrderedDict
 import httpx
 
 from app.config import (
-    DEFAULT_GEMINI_API_BASE_URL,
     DEFAULT_EMBEDDING_DIM,
     DEFAULT_EMBEDDING_MODEL,
+    DEFAULT_EMBEDDING_TASK,
+    DEFAULT_JINA_EMBEDDINGS_URL,
     Settings,
 )
 
@@ -32,18 +34,18 @@ log = logging.getLogger("app.embedder")
 
 EXPECTED_DIM = DEFAULT_EMBEDDING_DIM
 EXPECTED_MODEL = DEFAULT_EMBEDDING_MODEL
-TASK_QUERY = "RETRIEVAL_QUERY"
+TASK_QUERY = DEFAULT_EMBEDDING_TASK
 _CACHE_LIMIT = 256
 
 
 def _error_summary(payload: object) -> str:
     if isinstance(payload, dict):
-        err = payload.get("error", payload)
+        err = payload.get("error") or payload.get("detail") or payload
         if isinstance(err, dict):
             status = err.get("status")
-            message = err.get("message") or err
+            message = err.get("message") or err.get("detail") or err
             text = str(message)
-            if status and status not in text:
+            if status and str(status) not in text:
                 text = f"{status}: {text}"
         else:
             text = str(err)
@@ -53,35 +55,30 @@ def _error_summary(payload: object) -> str:
 
 
 def parse_embedding(payload: object, *, expected_dim: int = EXPECTED_DIM) -> tuple[float, ...]:
-    """Extract one L2-normalized vector from a Gemini EmbedContentResponse."""
-    if isinstance(payload, dict):
-        if payload.get("error") is not None:
-            raise ValueError(f"Gemini embedding error: {_error_summary(payload)}")
-        embedding = payload.get("embedding")
-        if isinstance(embedding, dict):
-            payload = embedding
-        elif isinstance(embedding, list):
-            payload = embedding
-        elif isinstance(payload.get("embeddings"), list) and payload["embeddings"]:
-            first = payload["embeddings"][0]
-            if isinstance(first, dict) and "values" in first:
-                payload = first
-        if isinstance(payload, dict):
-            payload = payload.get("values")
-    if not isinstance(payload, (list, tuple)):
-        raise ValueError("Gemini embedding response has no values array")
-    if len(payload) != expected_dim:
-        raise ValueError(f"embedding dim {len(payload)} != expected {expected_dim}")
+    """Extract one normalized vector from Jina/OpenAI-style data[0]["embedding"]."""
+    if not isinstance(payload, dict):
+        raise ValueError("Jina embedding response is not an object")
+    if payload.get("error") is not None:
+        raise ValueError(f"Jina embedding error: {_error_summary(payload)}")
+    data = payload.get("data")
+    if not isinstance(data, list) or not data:
+        raise ValueError("Jina embedding response has no data[0].embedding")
+    first = data[0]
+    values = first.get("embedding") if isinstance(first, dict) else None
+    if not isinstance(values, (list, tuple)):
+        raise ValueError("Jina embedding response has no data[0].embedding")
+    if len(values) != expected_dim:
+        raise ValueError(f"embedding dim {len(values)} != expected {expected_dim}")
     try:
-        values = tuple(float(item) for item in payload)
+        vector = tuple(float(item) for item in values)
     except (TypeError, ValueError) as exc:
         raise ValueError("embedding contains non-numeric values") from exc
-    if not all(math.isfinite(item) for item in values):
+    if not all(math.isfinite(item) for item in vector):
         raise ValueError("embedding contains NaN or infinity")
-    norm = math.sqrt(math.fsum(item * item for item in values))
+    norm = math.sqrt(math.fsum(item * item for item in vector))
     if not math.isfinite(norm) or norm == 0.0:
         raise ValueError("embedding has zero or non-finite norm")
-    return tuple(item / norm for item in values)
+    return tuple(item / norm for item in vector)
 
 
 def _response_detail(response: httpx.Response) -> str:
@@ -92,15 +89,14 @@ def _response_detail(response: httpx.Response) -> str:
 
 
 class Embedder:
-    """Async Gemini Developer API client for gemini-embedding-001 query vectors."""
+    """Async Jina AI client for jina-embeddings-v3 query vectors."""
 
     def __init__(self, settings: Settings, *, client: httpx.AsyncClient | None = None):
         self._settings = settings
-        self._api_key = settings.llm_api_key_value
+        self._api_key = settings.jina_api_key_value
         self._model = (settings.embedding_model or EXPECTED_MODEL).strip()
         self._dim = int(settings.embedding_dimensions)
-        base = (settings.gemini_api_base_url or DEFAULT_GEMINI_API_BASE_URL).strip().rstrip("/")
-        self._url = f"{base}/models/{self._model}:embedContent"
+        self._url = (settings.jina_api_url or DEFAULT_JINA_EMBEDDINGS_URL).strip()
         self._timeout_sec = float(settings.embed_timeout_sec)
         self._cooldown_sec = float(settings.embed_cooldown_sec)
         self._client = client
@@ -114,7 +110,7 @@ class Embedder:
         if not self._settings.embeddings_enabled:
             return None
         if not self._api_key:
-            return "LLM_API_KEY is not configured"
+            return "JINA_API_KEY is not configured"
         return None
 
     def status(self) -> dict:
@@ -127,12 +123,12 @@ class Embedder:
         else:
             state = "ready"
         return {
-            "provider": "gemini",
+            "provider": "jina",
             "state": state,
             "model": self._model,
             "endpoint": self._url,
             "dim": self._dim,
-            "task_type": TASK_QUERY,
+            "task": TASK_QUERY,
             "error": error,
         }
 
@@ -146,8 +142,8 @@ class Embedder:
             self._error = self._error or config_error
             log.warning("remote embedder unavailable (%s); PostgreSQL FTS fallback active", config_error)
             return
-        log.info("remote embedder ready: provider=gemini model=%s dim=%d timeout=%.1fs",
-                 self._model, self._dim, self._timeout_sec)
+        log.info("remote embedder ready: provider=jina model=%s dim=%d task=%s timeout=%.1fs",
+                 self._model, self._dim, TASK_QUERY, self._timeout_sec)
 
     async def _ensure_client(self) -> httpx.AsyncClient:
         if self._client is not None:
@@ -166,7 +162,7 @@ class Embedder:
         log.warning("remote embedding unavailable (%s); falling back to PostgreSQL FTS", self._error)
 
     async def encode(self, text: str) -> tuple[float, ...] | None:
-        """Return a unit-length Gemini query vector, or None to trigger FTS fallback."""
+        """Return a unit-length Jina query vector, or None to trigger FTS fallback."""
         if not text.strip() or not self._settings.embeddings_enabled:
             return None
         config_error = self._config_error()
@@ -182,13 +178,14 @@ class Embedder:
             return None
 
         payload = {
-            "model": f"models/{self._model}",
-            "content": {"parts": [{"text": text}]},
-            "taskType": TASK_QUERY,
-            "outputDimensionality": self._dim,
+            "model": self._model,
+            "task": TASK_QUERY,
+            "dimensions": self._dim,
+            "normalized": True,
+            "input": [text],
         }
         headers = {
-            "x-goog-api-key": self._api_key,
+            "Authorization": f"Bearer {self._api_key}",
             "Content-Type": "application/json",
             "Accept": "application/json",
         }
@@ -200,19 +197,19 @@ class Embedder:
             self._fail(f"embedding request timed out after {self._timeout_sec:g}s")
             return None
         except httpx.HTTPError as exc:
-            self._fail(f"Gemini embedding request failed: {type(exc).__name__}: {exc}")
+            self._fail(f"Jina embedding request failed: {type(exc).__name__}: {exc}")
             return None
         except Exception as exc:  # noqa: BLE001 - never let embedding failure break chat retrieval
             self._fail(f"embedding client error: {type(exc).__name__}: {exc}")
             return None
 
         if response.status_code >= 400:
-            self._fail(f"Gemini embedding HTTP {response.status_code}: {_response_detail(response)}")
+            self._fail(f"Jina embedding HTTP {response.status_code}: {_response_detail(response)}")
             return None
         try:
             vector = parse_embedding(response.json(), expected_dim=self._dim)
         except (ValueError, TypeError) as exc:
-            self._fail(f"invalid Gemini embedding response: {exc}")
+            self._fail(f"invalid Jina embedding response: {exc}")
             return None
 
         self._error = None

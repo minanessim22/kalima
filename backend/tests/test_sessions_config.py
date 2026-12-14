@@ -8,7 +8,8 @@ import pytest
 from app.config import (
     DEFAULT_EMBEDDING_DIM,
     DEFAULT_EMBEDDING_MODEL,
-    DEFAULT_GEMINI_API_BASE_URL,
+    DEFAULT_EMBEDDING_TASK,
+    DEFAULT_JINA_EMBEDDINGS_URL,
     Settings,
 )
 from app.dependencies import RateLimiter
@@ -43,6 +44,7 @@ def test_settings_normalizes_dsn_and_hides_secrets():
         database_url="postgresql+psycopg://user:pass@host:5432/db",
         allowed_origins="https://a.example, https://b.example",
         llm_api_key="super-secret",
+        jina_api_key="jina_super_secret",
         api_key="client-key",
         hf_token="hf_super_secret",
         llm_model="gemini-3.1-flash-lite",
@@ -54,8 +56,11 @@ def test_settings_normalizes_dsn_and_hides_secrets():
     assert "super-secret" not in public
     assert "client-key" not in public
     assert "hf_super_secret" not in public
+    assert "jina_super_secret" not in public
     assert "postgresql://" not in public
     assert settings.hf_token_value == "hf_super_secret"
+    assert settings.jina_api_key_value == "jina_super_secret"
+    assert settings.public_dict()["jina_api_key_configured"] is True
     assert settings.public_dict()["hf_token_configured"] is True
 
 
@@ -66,14 +71,18 @@ def test_settings_without_llm_key_reports_disabled():
     assert settings.llm_model == "gemini-3.1-flash-lite"
 
 
-def test_lightweight_gemini_embedding_defaults():
+def test_lightweight_jina_embedding_defaults():
     settings = Settings(_env_file=None)
     assert settings.llm_model == "gemini-3.1-flash-lite"
-    assert settings.gemini_api_base_url == DEFAULT_GEMINI_API_BASE_URL
-    assert settings.embedding_model == DEFAULT_EMBEDDING_MODEL == "gemini-embedding-001"
+    assert settings.jina_api_url == DEFAULT_JINA_EMBEDDINGS_URL == "https://api.jina.ai/v1/embeddings"
+    assert settings.embedding_model == DEFAULT_EMBEDDING_MODEL == "jina-embeddings-v3"
     assert settings.embedding_dimensions == DEFAULT_EMBEDDING_DIM == 1024
-    assert settings.public_dict()["embedding_model"] == "gemini-embedding-001"
+    assert DEFAULT_EMBEDDING_TASK == "retrieval.query"
+    assert settings.public_dict()["embedding_model"] == "jina-embeddings-v3"
     assert settings.public_dict()["embedding_dimensions"] == 1024
+    assert settings.public_dict()["embedding_task"] == "retrieval.query"
+    assert settings.jina_api_key_value is None
+    assert settings.public_dict()["jina_api_key_configured"] is False
     assert settings.embed_timeout_sec <= 10.0
     assert settings.public_dict()["hf_token_configured"] is False
     assert settings.hf_token_value is None

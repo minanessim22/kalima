@@ -14,22 +14,22 @@ POST /api/v1/chat/stream
 ```
 
 * **ClassifyState** runs the M4 `EmotionClassifier` (ONNX INT8) or a deterministic lexicon fallback. Crisis detection is rule based and always on.
-* **ProbeOrRetrieve** asks one warm clarifying question for vague input, takes the safety path for severe distress, or runs hybrid search: **Gemini `gemini-embedding-001` query vector + PostgreSQL FTS**, fused with RRF. It then joins commentaries for chosen verses and timestamped sermon chunks.
+* **ProbeOrRetrieve** asks one warm clarifying question for vague input, takes the safety path for severe distress, or runs hybrid search: **Jina `jina-embeddings-v3` query vector + PostgreSQL FTS**, fused with RRF. It then joins commentaries for chosen verses and timestamped sermon chunks.
 * **StreamPastoralResponse** streams through LangGraph, replaces `[[VERSE:id]]` / `[[SERMON:chunk_id]]` placeholders with the exact database text, appends the fixed crisis addendum when needed, and emits the final `metadata` event.
 
 ## Lightweight runtime — no local embeddings, no torch
 
 | Component | Runtime |
 |---|---|
-| Query embedding | Async `httpx` POST to Gemini `models/gemini-embedding-001:embedContent`, `taskType=RETRIEVAL_QUERY`, `outputDimensionality=1024`, authenticated by `LLM_API_KEY` via `x-goog-api-key` |
-| Fallback retrieval | If Gemini times out / returns 4xx/5xx / bad payload, skip the vector search and use PostgreSQL FTS automatically (`meta.degraded=true`, reason `embedding_unavailable`). The fallback broadens the FTS query to content words joined with OR so a full natural-language message still retrieves results. |
+| Query embedding | Async `httpx` POST to Jina `https://api.jina.ai/v1/embeddings`, body `{model: jina-embeddings-v3, task: retrieval.query, dimensions: 1024, normalized: true, input: [query]}`, authenticated by `Authorization: Bearer <JINA_API_KEY>` |
+| Fallback retrieval | If Jina times out / returns 4xx/5xx / bad payload or `JINA_API_KEY` is missing, skip the vector search and use PostgreSQL FTS automatically (`meta.degraded=true`, reason `embedding_unavailable`). The fallback broadens the FTS query to content words joined with OR so a full natural-language message still retrieves results. |
 | Emotion classifier | ONNX Runtime INT8, local `emotion_model/` or auto-downloaded from a Hugging Face Model Repo |
 | Not installed | PyTorch, `sentence-transformers`, any local embedding weights, local cross-encoder reranker |
 | Server | Single uvicorn worker, `--port ${PORT:-8080}`, one background warm-up task (eager ONNX session + tiny warm inference, low-memory sequential ORT options, no activation arena) |
 
-**The vector index must be migrated once from bge-m3 to Gemini.** The 31,102 verse rows and 29 sermon chunks currently contain 1024-dim `bge-m3` vectors. Gemini queries must not be compared with those vectors: run the updated NB3 embedding section to overwrite every row with `gemini-embedding-001` (`RETRIEVAL_DOCUMENT`, 1024-d) and rebuild both HNSW indexes. The `halfvec(1024)` columns and indexes are unchanged. Until that re-index completes, set `EMBEDDINGS_ENABLED=false` on Render/Cloud Run so the API uses PostgreSQL FTS only.
+**The vector index must be migrated once to Jina.** The 31,102 verse rows and 29 sermon chunks contain 1024-dim vectors from an earlier provider (bge-m3 or Gemini). Jina queries must not be compared with those vectors: run the updated NB3 embedding section to overwrite all 29 chunks first, then all 31,102 verses, with `jina-embeddings-v3` (`task=retrieval.passage`, 1024-d) and rebuild both HNSW indexes. The `halfvec(1024)` columns and indexes are unchanged. Until that re-index completes, set `EMBEDDINGS_ENABLED=false` on Render/Cloud Run so the API uses PostgreSQL FTS only.
 
-See [Re-indexing with Gemini](#re-indexing-with-gemini) below for the exact runbook and checkpoint details.
+See [Re-indexing with Jina](#re-indexing-with-jina) below for the exact runbook and checkpoint details.
 
 ### Local footprint check (Windows dev host, not Cloud Run)
 
@@ -41,35 +41,37 @@ Measured with a clean venv containing only this `requirements.txt` (+ pytest), P
 
 These are Windows working-set numbers, not a Linux container measurement. The Docker image was not built on this machine (no Docker installed), and Cloud Run/Render cold-start latency also includes platform scheduling. `--memory 512Mi` is specified in the Cloud Run guide for headroom; profile the actual Linux image under load if you need a hard <300 MB guarantee. The design removes the multi-gigabyte embedding model and keeps only ONNX INT8 + lightweight Python services in the container.
 
-### Gemini embedder contract
+### Jina embedder contract
 
 ```text
-POST https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:embedContent
-x-goog-api-key: <LLM_API_KEY>
+POST https://api.jina.ai/v1/embeddings
+Authorization: Bearer <JINA_API_KEY>
 Content-Type: application/json
 
 {
-  "model": "models/gemini-embedding-001",
-  "content": {"parts": [{"text": "<normalized Arabic query>"}]},
-  "taskType": "RETRIEVAL_QUERY",
-  "outputDimensionality": 1024
+  "model": "jina-embeddings-v3",
+  "task": "retrieval.query",
+  "dimensions": 1024,
+  "normalized": true,
+  "input": ["<normalized Arabic query>"]
 }
 ```
 
-* `LLM_API_KEY` is the Gemini Developer API key. It authenticates both chat-tagging/LLM calls and embeddings; no HF inference token is required.
-* The response is `{"embedding":{"values":[...]}}`. The parser accepts that shape and requires exactly 1024 finite values. Gemini returns non-normalized vectors when `outputDimensionality` is not 3072, so the backend **always L2-normalizes** before using the pgvector literal.
-* Document vectors from NB3 use `RETRIEVAL_DOCUMENT`; backend queries use `RETRIEVAL_QUERY` with the same model and dimensions. Do not mix embedding models in the same column.
+* `JINA_API_KEY` is a Jina AI key used **only** for embeddings. `LLM_API_KEY` remains the Gemini key used **only** for chat. Neither key is shared with the other provider, and neither is logged.
+* The response is OpenAI-style: `data[0]["embedding"]` contains the vector. The parser requires exactly 1024 finite values and **L2-normalizes** as a safety check even though `normalized=true` was requested.
+* Document vectors from NB3 use `task="retrieval.passage"`; backend queries use `task="retrieval.query"` with the same model and dimensions. Do not mix embedding models in the same column.
+* Jina's free tier includes a 10M-token allowance with 100 RPM / 100,000 TPM limits. The re-index client defaults to 15 RPM and 90,000 TPM (rolling 60 s budget) for headroom; live queries are tiny compared with the indexed corpus.
 * Successful vectors are cached in a small in-memory LRU (256 queries). After a failure the embedder enters a 30 s cooldown by default, so each chat does not wait for the same timeout again.
-* `/healthz` reports `provider: gemini`, `model: gemini-embedding-001`, `dim: 1024`, `state: ready|error|disabled` and the embedContent endpoint. The key is never logged or included in health output.
+* `/healthz` reports `provider: jina`, `model: jina-embeddings-v3`, `dim: 1024`, `task: retrieval.query`, `state: ready|error|disabled` and the Jina endpoint. The key is never logged or included in health output.
 
-### Re-indexing with Gemini
+### Re-indexing with Jina
 
 1. Upload the current `embed_index.py`, `tagging.py` and `NB3_Tagging_and_Embeddings.ipynb` to `MyDrive/kalima/m3/` (canonical `arabic.py`/`books.py` stay in `m2/`). Put the updated `embed_index.py` on Drive; GitHub changes do not update Drive automatically.
-2. On Render, set `EMBEDDINGS_ENABLED=false` and wait for the restart while re-indexing (or simply do not send chat requests). This keeps FTS-only answers instead of comparing Gemini queries to old bge-m3 vectors.
-3. Open NB3 in a **CPU** Colab runtime (no GPU needed), add `DATABASE_URL` + `LLM_API_KEY` to the notebook, and run the install/setup cells. The updated install is only `openai`, `httpx`, `psycopg[binary]` — no torch/sentence-transformers/transformers and no model download.
-4. Run the embedding cell. It calls `batchEmbedContents` with up to 100 texts per request, `taskType=RETRIEVAL_DOCUMENT`, `outputDimensionality=1024`. For 31,102 verses + 29 chunks that is about 313 requests, paced at 60 RPM by default (set `rpm=` for your quota).
-5. Progress is written to `MyDrive/kalima/work/embedding_checkpoint.jsonl` only after each DB batch commits. A quota stop (`EmbeddingQuotaExhausted`) or network failure leaves completed batches safe; rerun the same cell after reset. The checkpoint stores model, dimensions, table, id and SHA-256 of text, so rows already re-embedded with the same model/text are skipped, including after a Colab disconnect. The selection deliberately includes rows that already have old bge-m3 vectors; it is not `where embedding is null`.
-6. When the cell reports all rows complete, run the HNSW rebuild cell and the Gemini smoke-test cell. Then set `EMBEDDINGS_ENABLED=true` on Render and restart/redeploy.
+2. On Render, set `EMBEDDINGS_ENABLED=false` and wait for the restart while re-indexing (or simply do not send chat requests). This keeps FTS-only answers instead of comparing Jina queries to old bge-m3/Gemini vectors. Add the separate **`JINA_API_KEY`** env secret (do not reuse `LLM_API_KEY`).
+3. Open NB3 in a **CPU** Colab runtime (no GPU needed), add `DATABASE_URL`, `LLM_API_KEY` (Gemini tagging only) and `JINA_API_KEY` (embeddings only) as Colab Secrets with notebook access. The setup now defaults tagging to `gemini-3.1-flash-lite`. The install is only `openai`, `httpx`, `psycopg[binary]` — no torch/sentence-transformers/transformers and no model download.
+4. Run the embedding cell. It calls Jina `/v1/embeddings` with up to 100 inputs per request, `task=retrieval.passage`, `dimensions=1024`, `normalized=true`. It embeds **`sermon_chunks` first (29 rows → 1 request)**, then **`verses` (31,102 rows → 312 requests)** — about 313 requests total. Defaults are conservative for Jina's free tier (100 RPM / 100,000 TPM): `rpm=15`, `tpm=90_000`, `batch_size=100`. Both rolling RPM and token-budget pacing are enforced; 429 `Retry-After` + jitter and transient backoff are handled automatically.
+5. Progress is written to `MyDrive/kalima/work/embedding_checkpoint.jsonl` only after each DB batch commits. A quota stop (`EmbeddingQuotaExhausted`) or network failure leaves completed batches safe; rerun the same cell after reset. The checkpoint stores model, dimensions, table, id and SHA-256 of text. Old bge-m3/Gemini entries are ignored automatically because their model/dimensions do not match Jina; completed Jina rows are skipped, including after a Colab disconnect. The selection deliberately includes every existing vector; it is not `where embedding is null`.
+6. When the cell reports all rows complete, run the HNSW rebuild cell (sets `maintenance_work_mem='64MB'` and `max_parallel_maintenance_workers=0` for Supabase Free) and the Jina smoke-test cell. Then set `EMBEDDINGS_ENABLED=true` on Render and restart/redeploy.
 
 Before switching back on, verify the migration (read-only):
 
@@ -78,7 +80,7 @@ select count(*) from verses where embedding is not null;                        
 select count(*) from sermon_chunks where embedding is not null;                           -- 29
 ```
 
-Those `not null` counts only prove rows have a vector, not which model produced it. The checkpoint is a file on Google Drive, not in Postgres: inspect `work/embedding_checkpoint.jsonl` or the embedding cell's returned stats. A completed run has 31,131 unique matching checkpoint entries (31,102 verse + 29 chunk rows) for `model=gemini-embedding-001`, `dimensions=1024`. Re-running the embedding cell after completion makes zero Gemini embedding requests; the smoke-test cell confirms query-to-document retrieval works.
+Those `not null` counts only prove rows have a vector, not which model produced it. The checkpoint is a file on Google Drive, not in Postgres: inspect `work/embedding_checkpoint.jsonl` or the embedding cell's returned stats. A completed run has 31,131 unique matching checkpoint entries (31,102 verse + 29 chunk rows) for `model=jina-embeddings-v3`, `dimensions=1024`. Re-running the embedding cell after completion makes zero Jina embedding requests; the smoke-test cell confirms query-to-document retrieval works.
 
 ## Zero-hallucination contract
 
@@ -165,15 +167,16 @@ All settings are environment variables. Template: [`.env.example`](.env.example)
 | Variable | Default | Notes |
 |---|---|---|
 | `DATABASE_URL` | — | **Required** Supabase session-pooler URI, port `5432`, user `postgres.<ref>` |
-| `LLM_API_KEY` | — | Gemini AI Studio key; also authenticates `gemini-embedding-001` query embeddings |
+| `LLM_API_KEY` | — | Gemini AI Studio key for the chat LLM only (tagging in NB3 too) |
 | `LLM_BASE_URL` | Gemini OpenAI-compatible URL | e.g. `https://generativelanguage.googleapis.com/v1beta/openai/` |
 | `LLM_MODEL` | `gemini-3.1-flash-lite` | Change for another compatible model |
+| `JINA_API_KEY` | — | Jina AI key used **only** for `jina-embeddings-v3` query embeddings; never share with `LLM_API_KEY` |
 | `HF_TOKEN` | — | Optional now: only for downloading a **private** HF emotion Model Repo (not used for embeddings) |
-| `EMBEDDING_MODEL` | `gemini-embedding-001` | Must match the model used to build the stored vectors |
-| `EMBEDDING_DIMENSIONS` | `1024` | Native Gemini output dimension matching `halfvec(1024)` |
-| `GEMINI_API_BASE_URL` | `https://generativelanguage.googleapis.com/v1beta` | Gemini Developer API base; endpoint is `<base>/models/<model>:embedContent` |
+| `EMBEDDING_MODEL` | `jina-embeddings-v3` | Must match the model used to build the stored vectors |
+| `EMBEDDING_DIMENSIONS` | `1024` | Jina output dimension matching `halfvec(1024)` |
+| `JINA_API_URL` | `https://api.jina.ai/v1/embeddings` | Jina embeddings endpoint |
 | `EMBEDDINGS_ENABLED` | `true` | Set `false` for FTS-only operation |
-| `EMBED_TIMEOUT_SEC` | `8` | Per-request Gemini timeout; timeout immediately triggers FTS fallback |
+| `EMBED_TIMEOUT_SEC` | `8` | Per-request Jina timeout; timeout immediately triggers FTS fallback |
 | `EMBED_COOLDOWN_SEC` | `30` | After a remote embed failure, skip HTTP for this long |
 | `EMOTION_MODEL_DIR` | `emotion_model` | Folder with NB2 artifacts; downloaded into this dir if missing |
 | `HF_EMOTION_REPO_ID` | empty | HF Model Repo (e.g. `<user>/kalima-emotion`) for auto-download |
@@ -228,12 +231,12 @@ cd backend
 python -m venv .venv
 .venv\Scripts\Activate.ps1
 pip install -r requirements.txt          # no torch, no sentence-transformers
-Copy-Item .env.example .env              # set DATABASE_URL and LLM_API_KEY (used for chat + embeddings)
+Copy-Item .env.example .env              # set DATABASE_URL, LLM_API_KEY (Gemini chat), JINA_API_KEY (embeddings)
 # optional: set HF_EMOTION_REPO_ID in .env; if private also HF_TOKEN; otherwise put artifacts in .\emotion_model
 uvicorn app.main:app --reload --port 8000
 ```
 
-Without `DATABASE_URL` the API still boots with degraded retrieval. Without `LLM_API_KEY` it runs FTS-only and has no neural chat. Without the emotion artifacts it uses the heuristic fallback; `/healthz` makes each degradation visible.
+Without `DATABASE_URL` the API still boots with degraded retrieval. Without `JINA_API_KEY` embeddings are unavailable and retrieval runs FTS-only; without `LLM_API_KEY` there is no neural chat. Without the emotion artifacts it uses the heuristic fallback; `/healthz` makes each degradation visible.
 
 ### Tests (offline: no DB, model, or network)
 
@@ -242,7 +245,7 @@ cd backend
 pytest -q
 ```
 
-**81 offline tests** cover placeholder streaming/substitution, zero-hallucination prompt invariants, emotion-service fallbacks and artifact provisioning, Gemini embedder request/dimensions/normalization/error/caching behavior, legacy env handling, RRF retrieval and commentary joins, FTS fallback when the embedder times out or raises (including tolerant fallback-query construction and SQL parameter order), graph branches, LLM failure fallback, session memory, SSE contract, API key auth, rate limiting, validation, verse/sermon endpoints and settings. HTTP tests use `httpx.MockTransport`; no live HF or Gemini call is made.
+**82 offline tests** cover placeholder streaming/substitution, zero-hallucination prompt invariants, emotion-service fallbacks and artifact provisioning, Jina embedder request/OpenAI-style parsing/normalization/error/caching behavior, separate Jina/Gemini key handling, stale env handling, RRF retrieval and commentary joins, FTS fallback when the embedder times out or raises or when `JINA_API_KEY` is missing (including tolerant fallback-query construction and SQL parameter order), graph branches, LLM failure fallback, session memory, SSE contract, API key auth, rate limiting, validation, verse/sermon endpoints and settings. HTTP tests use `httpx.MockTransport`; no live Jina/Gemini call is made.
 
 ## Deploy to Google Cloud Run
 
@@ -266,9 +269,11 @@ read -rsp "Supabase session-pooler URL: " DATABASE_URL; echo
 printf '%s' "$DATABASE_URL" | gcloud secrets create kalima-database-url --data-file=- --replication-policy=automatic
 read -rsp "Gemini API key: " LLM_API_KEY; echo
 printf '%s' "$LLM_API_KEY" | gcloud secrets create kalima-llm-api-key --data-file=- --replication-policy=automatic
+read -rsp "Jina AI API key: " JINA_API_KEY; echo
+printf '%s' "$JINA_API_KEY" | gcloud secrets create kalima-jina-api-key --data-file=- --replication-policy=automatic
 ```
 
-`LLM_API_KEY` is used for both chat and embeddings; the old `kalima-hf-token` secret is not required for embeddings. Only add an HF token secret if you use a private emotion Model Repo. `HF_EMOTION_REPO_ID` is a non-secret environment variable below.
+`LLM_API_KEY` is the Gemini key for chat only. `JINA_API_KEY` is a separate Jina AI key for embeddings only. The old `kalima-hf-token` secret is not required for embeddings; only add an HF token secret if you use a private emotion Model Repo. `HF_EMOTION_REPO_ID` is a non-secret environment variable below.
 
 Allow the Cloud Run runtime service account (Compute Engine default) to read them:
 
@@ -305,11 +310,11 @@ gcloud run deploy kalima-api \
   --min-instances 0 \
   --max-instances 3 \
   --timeout 120 \
-  --set-env-vars "LLM_MODEL=gemini-3.1-flash-lite,LLM_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/,EMBEDDING_MODEL=gemini-embedding-001,EMBEDDING_DIMENSIONS=1024,HF_EMOTION_REPO_ID=<your-hf-username>/kalima-emotion,HF_EMOTION_REVISION=main,EMBEDDINGS_ENABLED=true,EMBED_TIMEOUT_SEC=8,RATE_LIMIT_CHAT_PER_MIN=20" \
-  --set-secrets "DATABASE_URL=kalima-database-url:latest,LLM_API_KEY=kalima-llm-api-key:latest"
+  --set-env-vars "LLM_MODEL=gemini-3.1-flash-lite,LLM_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/,EMBEDDING_MODEL=jina-embeddings-v3,EMBEDDING_DIMENSIONS=1024,JINA_API_URL=https://api.jina.ai/v1/embeddings,HF_EMOTION_REPO_ID=<your-hf-username>/kalima-emotion,HF_EMOTION_REVISION=main,EMBEDDINGS_ENABLED=true,EMBED_TIMEOUT_SEC=8,RATE_LIMIT_CHAT_PER_MIN=20" \
+  --set-secrets "DATABASE_URL=kalima-database-url:latest,LLM_API_KEY=kalima-llm-api-key:latest,JINA_API_KEY=kalima-jina-api-key:latest"
 ```
 
-`GEMINI_API_BASE_URL` defaults to the Gemini v1beta base and `EMBEDDING_MODEL`/`EMBEDDING_DIMENSIONS` default to `gemini-embedding-001`/`1024`; they are shown explicitly here so the index contract is visible. If an existing Render/Cloud Run environment still has the legacy `EMBEDDING_MODEL=BAAI/bge-m3` (or another dimension), the backend logs a warning and ignores it, always using Gemini 001/1024 to match the schema. The container honours Cloud Run's injected `PORT`; the Dockerfile default is `8080`.
+`JINA_API_URL` defaults to `https://api.jina.ai/v1/embeddings`; `EMBEDDING_MODEL`/`EMBEDDING_DIMENSIONS` default to `jina-embeddings-v3`/`1024`. They are shown explicitly here so the index contract is visible. If an existing Render/Cloud Run environment still has `EMBEDDING_MODEL=BAAI/bge-m3` or `gemini-embedding-001` (or another dimension), the backend logs a warning and ignores it, always using Jina v3/1024 to match the schema. The container honours Cloud Run's injected `PORT`; the Dockerfile default is `8080`.
 
 Get the URL and verify:
 
@@ -320,7 +325,7 @@ curl -s "$SERVICE_URL/healthz" | python -m json.tool
 curl -s "$SERVICE_URL/healthz?deep=1" | python -m json.tool
 ```
 
-Expected after warm-up: overall `status="ok"`, `features.emotion.status="ok"` (artifacts downloaded or local), `features.embeddings.detail` shows `provider="gemini"`, `model="gemini-embedding-001"`, `dim=1024`, `features.database.status="ok"`, `features.llm.status="ok"`. `features.reranker.status="disabled"` is intentional.
+Expected after warm-up: overall `status="ok"`, `features.emotion.status="ok"` (artifacts downloaded or local), `features.embeddings.detail` shows `provider="jina"`, `model="jina-embeddings-v3"`, `dim=1024`, `task="retrieval.query"`, `features.database.status="ok"`, `features.llm.status="ok"`. `features.reranker.status="disabled"` is intentional.
 
 Redeploy after code/config changes with the same command. Logs:
 
@@ -344,20 +349,22 @@ Render runs the same Dockerfile. Free instances spin down after inactivity, so t
    | Key | Value |
    |---|---|
    | `DATABASE_URL` | Supabase session-pooler URI |
-   | `LLM_API_KEY` | Gemini API key |
+   | `LLM_API_KEY` | Gemini API key for chat/tagging only |
+   | `JINA_API_KEY` | separate Jina AI key for embeddings |
    | `HF_TOKEN` | optional: only for a private emotion Model Repo |
    | `HF_EMOTION_REPO_ID` | `<your-hf-username>/kalima-emotion` |
    | `HF_EMOTION_REVISION` | `main` |
    | `LLM_MODEL` | `gemini-3.1-flash-lite` |
    | `LLM_BASE_URL` | `https://generativelanguage.googleapis.com/v1beta/openai/` |
-   | `EMBEDDING_MODEL` | `gemini-embedding-001` |
+   | `EMBEDDING_MODEL` | `jina-embeddings-v3` |
    | `EMBEDDING_DIMENSIONS` | `1024` |
+   | `JINA_API_URL` | `https://api.jina.ai/v1/embeddings` |
    | `EMBEDDINGS_ENABLED` | `true` |
    | `EMBED_TIMEOUT_SEC` | `8` |
    | `RATE_LIMIT_CHAT_PER_MIN` | `20` |
    | `API_KEY` | optional shared client secret |
 
-   Do **not** set `PORT`: Render injects it and the Dockerfile runs uvicorn on `${PORT:-8080}`. `GEMINI_API_BASE_URL` defaults to `https://generativelanguage.googleapis.com/v1beta`. The existing Render service is `https://kalima-api-kx0j.onrender.com`; after the change, redeploy and check that `/healthz?deep=1` reports the Gemini metadata below.
+   Do **not** set `PORT`: Render injects it and the Dockerfile runs uvicorn on `${PORT:-8080}`. `JINA_API_URL` defaults to `https://api.jina.ai/v1/embeddings`. The existing Render service is `https://kalima-api-kx0j.onrender.com`; after adding `JINA_API_KEY` and redeploying, check that `/healthz?deep=1` reports the Jina metadata below.
 5. Click **Create Web Service** / **Deploy**. Watch **Logs** for `Uvicorn running on http://0.0.0.0:<PORT>` and `Application startup complete`. First boot also downloads the emotion artifacts into the ephemeral filesystem if `HF_EMOTION_REPO_ID` is set.
 6. Render gives a URL like `https://kalima-api.onrender.com` (the actual slug is shown in the dashboard). Run the health and chat checks below against it.
 
@@ -380,15 +387,15 @@ curl -s "$BASE/openapi.json" | python -c "import sys,json; print(json.load(sys.s
 
 | Field | Meaning |
 |---|---|
-| `features.embeddings.provider="gemini"` | Query provider; `/healthz` also reports `model="gemini-embedding-001"`, `dim=1024`, `task_type="RETRIEVAL_QUERY"` |
-| `features.embeddings.state="ready"` | `LLM_API_KEY` is configured; `status="error"` includes a sanitized reason (missing key, timeout, HTTP 401/429/503, invalid shape) |
-| `features.embeddings.detail.endpoint` | Must be `https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:embedContent` |
+| `features.embeddings.provider="jina"` | Query provider; `/healthz` also reports `model="jina-embeddings-v3"`, `dim=1024`, `task="retrieval.query"` |
+| `features.embeddings.state="ready"` | `JINA_API_KEY` is configured; `status="error"` includes a sanitized reason (missing key, timeout, HTTP 401/429/503, invalid shape) |
+| `features.embeddings.detail.endpoint` | Must be `https://api.jina.ai/v1/embeddings` |
 | `features.emotion.status="ok"` + `loaded=true` | Local artifacts or model-repo download succeeded |
 | `features.llm.status="ok"` | `LLM_API_KEY` present; `model` should be `gemini-3.1-flash-lite` |
 | `features.database.status="ok"` | `DATABASE_URL` configured; `?deep=1` also executes a DB ping |
 | `features.reranker.status="disabled"` | Expected in the lightweight build |
 
-`features.embeddings.state="ready"` only means configured; the first chat query performs the actual Gemini request. After a Gemini failure it changes to `error` with details and FTS continues. After a later success it returns to `ready`. It does not prove the database vectors have been re-indexed with Gemini — use the checkpoint and smoke test above for that.
+`features.embeddings.state="ready"` only means configured; the first chat query performs the actual Jina request. After a Jina failure it changes to `error` with details and FTS continues. After a later success it returns to `ready`. It does not prove the database vectors have been re-indexed with Jina — use the checkpoint and smoke test above for that.
 
 ### Test the SSE stream
 
@@ -414,20 +421,20 @@ Drop the `X-API-Key` header if `API_KEY` is not set. Expected: `status` frames �
 
 * `meta.model` is `gemini-3.1-flash-lite` (unless overridden).
 * `verses[].text_diacritized` matches Supabase; commentaries carry father names; sermons carry `audio_url` + `start_sec`.
-* On healthy Gemini embeddings, `meta.degraded_reasons` should not include `embedding_unavailable`. Only judge retrieval quality after the NB3 re-index is complete; during the migration keep `EMBEDDINGS_ENABLED=false`.
-* To verify FTS fallback without breaking the deployment, temporarily set `EMBEDDINGS_ENABLED=false` (or remove `LLM_API_KEY`), redeploy, and send the same chat. Expect verse results from PostgreSQL FTS with `meta.degraded=true` and `embedding_unavailable` in `degraded_reasons` (LLM still streams if the key remains for chat). Restore `EMBEDDINGS_ENABLED=true` afterward.
+* On healthy Jina embeddings, `meta.degraded_reasons` should not include `embedding_unavailable`. Only judge retrieval quality after the NB3 re-index is complete; during the migration keep `EMBEDDINGS_ENABLED=false`.
+* To verify FTS fallback without breaking the deployment, temporarily set `EMBEDDINGS_ENABLED=false` (or remove `JINA_API_KEY`), redeploy, and send the same chat. Expect verse results from PostgreSQL FTS with `meta.degraded=true` and `embedding_unavailable` in `degraded_reasons` (LLM still streams because `LLM_API_KEY` remains). Restore `EMBEDDINGS_ENABLED=true` afterward.
 * Crisis check: send `{"message":"مش عايز أعيش"}` → `decision:"crisis"`, `safety.addendum_applied=true`, and the fixed addendum at the end of the pastoral text.
 
 ## Troubleshooting
 
 | Symptom | Likely cause / fix |
 |---|---|
-| `healthz` embeddings `error`: `LLM_API_KEY is not configured` | Add `LLM_API_KEY` to Cloud Run secrets / Render env and redeploy. FTS still works |
-| embeddings error `Gemini embedding HTTP 400/401/403` | API key invalid or lacks access to `gemini-embedding-001`; verify the key supports the model. (`HTTP 402` was the retired HF billing path; Gemini uses `LLM_API_KEY` and has no HF inference charge.) |
-| embeddings error `HTTP 429` | Gemini quota/rate limit exhausted; the request falls back to FTS and the 30 s cooldown prevents repeated waits. For re-indexing, the checkpoint resumes after the quota resets |
-| embeddings error `HTTP 503` or `timed out` | Gemini temporarily unavailable. The cooldown uses FTS quickly; retry later |
-| embeddings error `invalid Gemini embedding response` | Unexpected shape/dimension or non-finite values. Confirm `EMBEDDING_DIMENSIONS=1024` and model `gemini-embedding-001`; the app still uses FTS |
-| vector results look random/unrelated | Check `embed_index.py` was run to completion and the HNSW rebuild + smoke cell succeeded. Old bge-m3 vectors are incompatible with Gemini query vectors; until re-indexed set `EMBEDDINGS_ENABLED=false` |
+| `healthz` embeddings `error`: `JINA_API_KEY is not configured` | Add `JINA_API_KEY` (Jina AI key, separate from the Gemini `LLM_API_KEY`) to Cloud Run secrets / Render env and redeploy. FTS still works |
+| embeddings error `Jina embedding HTTP 400/401/403` | Jina key invalid or lacks embedding access; verify `JINA_API_KEY`. (`HTTP 402` was the retired HF billing path; Jina uses its own free tier.) |
+| embeddings error `HTTP 429` | Jina rate/token limit exhausted; the query falls back to FTS and the 30 s cooldown prevents repeated waits. For re-indexing, the checkpoint resumes after the limit resets |
+| embeddings error `HTTP 503` or `timed out` | Jina temporarily unavailable. The cooldown uses FTS quickly; retry later |
+| embeddings error `invalid Jina embedding response` | Unexpected `data[0].embedding` shape/dimension or non-finite values. Confirm `EMBEDDING_DIMENSIONS=1024` and model `jina-embeddings-v3`; the app still uses FTS |
+| vector results look random/unrelated | Check `embed_index.py` was run to completion and the HNSW rebuild + smoke cell succeeded. Old bge-m3/Gemini vectors are incompatible with Jina query vectors; until re-indexed set `EMBEDDINGS_ENABLED=false` |
 | emotion degraded with missing artifacts | Upload all four files to HF Model Repo root and set `HF_EMOTION_REPO_ID` (and `HF_TOKEN` if private), or bake them into `backend/emotion_model/` |
 | `HF Model Repo denied access` | Private repo: token needs read permission; public repo works without a token |
 | Cloud Run service exits immediately | Check logs. Ensure secrets exist and runtime service account has `secretmanager.secretAccessor`; do not hard-code a port—our CMD uses `$PORT` |
@@ -449,11 +456,11 @@ backend/
 │   ├── dependencies.py         # services, API key, rate limit
 │   ├── orchestrator.py         # session memory + graph -> SSE events
 │   ├── graph/                  # LangGraph state + 3 nodes
-│   ├── services/               # embedder (remote Gemini), emotion_assets (HF repo download),
+│   ├── services/               # embedder (remote Jina), emotion_assets (HF repo download),
 │   │                           #   emotions, retrieval, repository, reranker (noop), llm, ...
 │   └── api/                    # chat (SSE), verses, sermons, health
 ├── vendor/                     # verbatim copies of M1 arabic.py + M4 emotions.py
-├── tests/                      # 81 offline tests (no DB / model / network)
+├── tests/                      # 82 offline tests (no DB / model / network)
 ├── emotion_model/              # M4 artifacts (auto-downloaded if HF_EMOTION_REPO_ID is set)
 ├── Dockerfile                  # python:3.12-slim, no torch; CMD honours $PORT
 ├── requirements.txt            # lightweight inference-only dependencies

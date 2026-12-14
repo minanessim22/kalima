@@ -2,7 +2,7 @@
 
 # Kalima API - lightweight CPU image for Google Cloud Run and Render.
 # No PyTorch / sentence-transformers / local embedding weights: query embeddings
-# come from Gemini gemini-embedding-001 over HTTP at request time. Cold start and RAM stay low.
+# come from Jina jina-embeddings-v3 over HTTP at request time. Cold start and RAM stay low.
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \

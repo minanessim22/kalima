@@ -7,9 +7,10 @@ from functools import lru_cache
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-DEFAULT_GEMINI_API_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
-DEFAULT_EMBEDDING_MODEL = "gemini-embedding-001"
+DEFAULT_JINA_EMBEDDINGS_URL = "https://api.jina.ai/v1/embeddings"
+DEFAULT_EMBEDDING_MODEL = "jina-embeddings-v3"
 DEFAULT_EMBEDDING_DIM = 1024
+DEFAULT_EMBEDDING_TASK = "retrieval.query"
 log = logging.getLogger(__name__)
 
 
@@ -47,11 +48,12 @@ class Settings(BaseSettings):
     hf_emotion_timeout_sec: float = Field(default=180.0, gt=0, le=900)
     hf_token: SecretStr | None = None  # optional: read access for a private emotion Model Repo
 
-    # -- remote query embeddings (Gemini Developer API; no local model) -------
+    # -- remote query embeddings (Jina AI; separate key from the chat LLM) -----
     embeddings_enabled: bool = True
     embedding_model: str = DEFAULT_EMBEDDING_MODEL
     embedding_dimensions: int = Field(default=DEFAULT_EMBEDDING_DIM, ge=1, le=3072)
-    gemini_api_base_url: str = DEFAULT_GEMINI_API_BASE_URL
+    jina_api_key: SecretStr | None = None
+    jina_api_url: str = DEFAULT_JINA_EMBEDDINGS_URL
     embed_timeout_sec: float = Field(default=8.0, gt=0, le=60)
     embed_cooldown_sec: float = Field(default=30.0, ge=0, le=3600)
 
@@ -87,10 +89,10 @@ class Settings(BaseSettings):
 
     @field_validator("embedding_model", mode="before")
     @classmethod
-    def _require_gemini_embedding_model(cls, value):
-        # Existing Render/Cloud Run env files may still say BAAI/bge-m3 from the
-        # previous deployment. Ignore that stale override instead of calling an
-        # unsupported embedContent model after auto-deploy.
+    def _require_jina_embedding_model(cls, value):
+        # Existing Render/Cloud Run env files may still say BAAI/bge-m3 or
+        # gemini-embedding-001. Ignore those stale overrides: all stored vectors
+        # must come from the Jina model this backend now queries.
         requested = str(value or "").strip()
         if requested and requested != DEFAULT_EMBEDDING_MODEL:
             log.warning("Ignoring EMBEDDING_MODEL=%r; this schema requires %s (1024-d)",
@@ -114,6 +116,14 @@ class Settings(BaseSettings):
         if not self.llm_model:
             return False
         return self.llm_api_key_value is not None
+
+    @property
+    def jina_api_key_value(self) -> str | None:
+        """Plain Jina key for the Authorization header only; never expose publicly."""
+        if not self.jina_api_key:
+            return None
+        value = self.jina_api_key.get_secret_value().strip()
+        return value or None
 
     @property
     def llm_api_key_value(self) -> str | None:
@@ -144,7 +154,9 @@ class Settings(BaseSettings):
             "embeddings_enabled": self.embeddings_enabled,
             "embedding_model": self.embedding_model,
             "embedding_dimensions": self.embedding_dimensions,
-            "gemini_api_base_url": self.gemini_api_base_url or DEFAULT_GEMINI_API_BASE_URL,
+            "embedding_task": DEFAULT_EMBEDDING_TASK,
+            "jina_api_url": self.jina_api_url or DEFAULT_JINA_EMBEDDINGS_URL,
+            "jina_api_key_configured": self.jina_api_key_value is not None,
             "hf_token_configured": self.hf_token_value is not None,
             "hf_emotion_repo_id": self.hf_emotion_repo_id or None,
             "emotion_model_dir": self.emotion_model_dir,

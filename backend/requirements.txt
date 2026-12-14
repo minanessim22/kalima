@@ -1,5 +1,5 @@
 # Lightweight inference-only stack: no torch, no sentence-transformers, no local embedding model.
-# Query embeddings use Gemini gemini-embedding-001 (1024-d) over httpx; ONNX Runtime runs M4 locally.
+# Query embeddings use Jina jina-embeddings-v3 (1024-d) over httpx; ONNX Runtime runs M4 locally.
 fastapi>=0.115,<1
 uvicorn>=0.30,<1
 pydantic>=2.8,<3

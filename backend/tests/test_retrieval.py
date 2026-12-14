@@ -145,7 +145,7 @@ def test_embedding_failure_degrades_to_fts_only():
 
 
 def test_remote_embedding_timeout_degrades_to_fts_only():
-    settings = make_settings(top_verses=2, llm_api_key="gemini_test_key", embed_timeout_sec=1.0)
+    settings = make_settings(top_verses=2, jina_api_key="jina_test_key", embed_timeout_sec=1.0)
     repo = FakeRepo(fts_rows=[_verse_row("MAT-11-28")])
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -166,6 +166,22 @@ def test_remote_embedding_timeout_degrades_to_fts_only():
     assert ("sermons_fts", "مدايق OR الشغل OR عارف OR اعمل", 20, []) in repo.calls
     assert [verse.id for verse in result.verses] == ["MAT-11-28"]
     assert embedder.status()["state"] == "error"
+
+
+def test_missing_jina_key_degrades_to_fts_even_when_gemini_chat_key_exists():
+    settings = make_settings(top_verses=2, llm_api_key="gemini_chat_only", jina_api_key=None)
+    repo = FakeRepo(fts_rows=[_verse_row("MAT-11-28")])
+    embedder = Embedder(settings)
+    service = RetrievalService(repo, embedder, NoopReranker(), settings)
+    result = asyncio.run(service.retrieve(query_text="انا مدايق من الشغل ومش عارف اعمل ايه"))
+    assert "embedding_unavailable" in result.reasons
+    assert result.degraded is True
+    assert not any(call[0] == "verses_vector" for call in repo.calls)
+    assert ("verses_fts", "مدايق OR الشغل OR عارف OR اعمل", 20) in repo.calls
+    assert [verse.id for verse in result.verses] == ["MAT-11-28"]
+    assert embedder.status()["provider"] == "jina"
+    assert embedder.status()["state"] == "error"
+    assert embedder.status()["error"] == "JINA_API_KEY is not configured"
 
 
 def test_embedder_exception_degrades_to_fts_only():

@@ -4,7 +4,7 @@ Everything returned here is a database row. Verse text is copied verbatim from
 `text_diacritized` (whitespace-normalised only), commentaries keep their father
 attribution, and sermon references keep the stored timestamps.
 
-Query vectors come from ``Embedder`` (Gemini ``gemini-embedding-001`` at 1024
+Query vectors come from ``Embedder`` (Jina ``jina-embeddings-v3`` at 1024
 dimensions). If that remote call times out or fails, the vector side is skipped
 and PostgreSQL FTS still returns results; the result is marked degraded.
 """
