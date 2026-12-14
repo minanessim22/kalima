@@ -15,6 +15,31 @@ def test_missing_id_raises():
     with pytest.raises(ValueError):
         T.parse_results(json.dumps({"results": []}), {1}, KNOWN)
 
+
+def test_parse_accepts_top_level_list_response():
+    # gemini-3.1-flash-lite returned a bare JSON array instead of {"results": [...]}.
+    raw = json.dumps([
+        {"id": 1, "emotion_tags": ["burnout", "anxiety"], "topic_tags": ["hope"],
+         "verse_refs": ["MAT-11-28"]},
+        {"id": 2, "emotion_tags": ["gratitude"], "topic_tags": ["prayer"],
+         "verse_refs": []},
+    ])
+    parsed = T.parse_results(raw, {1, 2}, KNOWN)
+    assert parsed[1]["emotion_tags"] == ["burnout", "anxiety"]
+    assert parsed[1]["topic_tags"] == ["hope"]
+    assert parsed[1]["linked_verse_ids"] == ["MAT-11-28"]
+    assert parsed[2]["linked_verse_ids"] == []
+
+
+def test_parse_accepts_items_wrapper():
+    raw = json.dumps({"items": [
+        {"id": 1, "emotion_tags": ["loneliness"], "topic_tags": ["comfort"],
+         "verse_refs": ["PSA-23-1"]},
+    ]})
+    parsed = T.parse_results(raw, {1}, KNOWN)
+    assert parsed[1]["emotion_tags"] == ["loneliness"]
+    assert parsed[1]["linked_verse_ids"] == ["PSA-23-1"]
+
 class FakeClient:
     def __init__(self): self.calls = 0; self.chat = self; self.completions = self
     async def create(self, **kw):

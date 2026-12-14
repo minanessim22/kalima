@@ -318,12 +318,12 @@ cd ..\android
 | Area | Command | Tests |
 |---|---|---|
 | M2 — Bible/local ingestion, chunking, ffmpeg normalization | `pytest test_m2.py -q` | **8** |
-| M3 — constrained tagging, checkpoint resume, Gemini retry/quota handling | `pytest test_m3.py -q` | **13** |
-| M2 + M3 | `pytest test_m2.py test_m3.py -q` | **21** |
+| M3 — constrained tagging, checkpoint resume, Gemini retry/quota handling, list/dict JSON responses | `pytest test_m3.py -q` | **15** |
+| M2 + M3 | `pytest test_m2.py test_m3.py -q` | **23** |
 | M4 — crisis routing, thresholds, export/data contract, seed-generator retries | `pytest m4/test_m4.py -q` | **53** |
 | M5 — offline API, graph branches, placeholders, retrieval, sessions | `cd backend && pytest -q` | **60** |
 | M6 — SSE parser, metadata decoding, Room cache/journal, formatting | `cd android && ./gradlew testDebugUnitTest` | **19** |
-| **Total** | | **153** |
+| **Total** | | **155** |
 
 The backend tests are offline: no database, model download, or network is required. M2/M3/M4 and
 backend counts were run on 2026-12-14; the Android figure is the number of JVM `@Test` methods in

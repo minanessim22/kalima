@@ -245,12 +245,39 @@ async def call_llm(client, model: str, limiter: RateLimiter, user: str, est_toke
 
 
 def parse_results(raw: str, expected_ids: set[int], known_verses: set[str]) -> dict[int, dict]:
-    """Strict validation. Unknown tags dropped; verse refs must exist in the DB (no hallucinated verses)."""
+    """Strict validation. Unknown tags dropped; verse refs must exist in the DB (no hallucinated verses).
+
+    Accepts either a top-level JSON list of results or a wrapper object containing the
+    list under ``results`` / ``items`` / ``data`` (some Gemini models return a bare list).
+    """
     txt = re.sub(r"^```(?:json)?|```$", "", raw.strip(), flags=re.M).strip()
     data = json.loads(txt)
+    rows: list | None
+    if isinstance(data, list):
+        rows = data
+    elif isinstance(data, dict):
+        rows = None
+        for key in ("results", "items", "data"):
+            candidate = data.get(key)
+            if isinstance(candidate, list):
+                rows = candidate
+                break
+        if rows is None:
+            list_values = [value for value in data.values() if isinstance(value, list)]
+            if len(list_values) == 1:
+                rows = list_values[0]
+        if rows is None:
+            raise ValueError("expected a JSON list or an object wrapping a list under results/items/data")
+    else:
+        raise ValueError(f"expected a JSON list or object, got {type(data).__name__}")
     out: dict[int, dict] = {}
-    for r in data["results"]:
-        cid = int(r["id"])
+    for index, r in enumerate(rows):
+        if not isinstance(r, dict):
+            raise ValueError(f"result at index {index} must be an object")
+        try:
+            cid = int(r["id"])
+        except (KeyError, TypeError, ValueError) as e:
+            raise ValueError(f"result at index {index} has a missing or invalid id") from e
         if cid not in expected_ids:
             continue
         verses, dropped = [], []
