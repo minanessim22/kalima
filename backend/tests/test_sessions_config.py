@@ -5,7 +5,12 @@ import asyncio
 
 import pytest
 
-from app.config import DEFAULT_HF_EMBEDDING_URL, Settings
+from app.config import (
+    DEFAULT_EMBEDDING_DIM,
+    DEFAULT_EMBEDDING_MODEL,
+    DEFAULT_GEMINI_API_BASE_URL,
+    Settings,
+)
 from app.dependencies import RateLimiter
 from app.services.sessions import SessionStore
 
@@ -61,11 +66,14 @@ def test_settings_without_llm_key_reports_disabled():
     assert settings.llm_model == "gemini-3.1-flash-lite"
 
 
-def test_lightweight_remote_defaults():
+def test_lightweight_gemini_embedding_defaults():
     settings = Settings(_env_file=None)
     assert settings.llm_model == "gemini-3.1-flash-lite"
-    assert settings.hf_embedding_url == DEFAULT_HF_EMBEDDING_URL
-    assert settings.embedding_model == "BAAI/bge-m3"
+    assert settings.gemini_api_base_url == DEFAULT_GEMINI_API_BASE_URL
+    assert settings.embedding_model == DEFAULT_EMBEDDING_MODEL == "gemini-embedding-001"
+    assert settings.embedding_dimensions == DEFAULT_EMBEDDING_DIM == 1024
+    assert settings.public_dict()["embedding_model"] == "gemini-embedding-001"
+    assert settings.public_dict()["embedding_dimensions"] == 1024
     assert settings.embed_timeout_sec <= 10.0
     assert settings.public_dict()["hf_token_configured"] is False
     assert settings.hf_token_value is None

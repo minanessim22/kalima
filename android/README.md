@@ -207,5 +207,5 @@ and verse text is selectable.
 ## Next steps
 
 * Release signing + Play Console internal testing, baseline profile for startup.
-* Optional: compress bge-m3 traffic by moving the reader to chapter endpoints
-  (backend addition), offline sermon audio downloads, saved-chat persistence.
+* Optional: reduce chat round-trip traffic, add chapter-level reader endpoints,
+  offline sermon audio downloads and saved-chat persistence.

@@ -78,7 +78,7 @@ flowchart LR
 | Orchestration | LangGraph 0.2.60+, three-node empathy state machine |
 | Emotion / needs | UBC-NLP/MARBERTv2, 8 emotions + 4 needs, ONNX INT8, per-label thresholds |
 | Retrieval | Supabase Postgres, pgvector `halfvec(1024)`, generated FTS columns, Reciprocal Rank Fusion, automatic FTS fallback when remote embeddings fail |
-| Embeddings | BAAI/bge-m3, 1024 dimensions, stored in Supabase; backend queries Hugging Face Inference API asynchronously with `HF_TOKEN` (no local model) |
+| Embeddings | `gemini-embedding-001`, 1024 dimensions, stored in Supabase; NB3 re-embeds documents with `RETRIEVAL_DOCUMENT` and the backend queries with `RETRIEVAL_QUERY` via Gemini using `LLM_API_KEY` (no local model, no HF inference charge) |
 | Sermon audio | faster-whisper `large-v3`, ffmpeg-normalized 48 kbps mono Opus, Cloudflare R2 |
 | LLM | Gemini 3.1 Flash-Lite via the OpenAI-compatible endpoint by default; any compatible endpoint (e.g., Qwen) via configuration |
 
@@ -100,7 +100,7 @@ kalima/
 ├── NB1_Ingestion_and_Whisper.ipynb    # M2: Colab Bible + sermon pipeline
 ├── test_m2.py                         # M2 tests
 ├── tagging.py                         # M3: LLM auto-tagging with checkpointed retries
-├── embed_index.py                     # M3: bge-m3 embeddings, HNSW, retrieval smoke test
+├── embed_index.py                     # M3: Gemini batch embeddings, checkpoint, HNSW, smoke test
 ├── NB3_Tagging_and_Embeddings.ipynb   # M3: Colab tagging + embeddings
 ├── test_m3.py                         # M3 tests
 ├── tools/
@@ -121,7 +121,7 @@ kalima/
 |---|---|---|---|
 | M1 | Canonical schema and Arabic normalization | Done | [`schema.sql`](schema.sql), [`arabic.py`](arabic.py) |
 | M2 | Bible + sermon ingestion, Whisper, semantic chunks, R2 | Done | [`002_sources.sql`](002_sources.sql), [`books.py`](books.py), [`chunking.py`](chunking.py), [`ingest_bible.py`](ingest_bible.py), [`ingest_sermons.py`](ingest_sermons.py), [`NB1`](NB1_Ingestion_and_Whisper.ipynb), [`tools/README.md`](tools/README.md) |
-| M3 | LLM tagging, bge-m3 embeddings, HNSW indexes | Done | [`tagging.py`](tagging.py), [`embed_index.py`](embed_index.py), [`NB3`](NB3_Tagging_and_Embeddings.ipynb) |
+| M3 | LLM tagging, Gemini `gemini-embedding-001` embeddings (1024-d), checkpointed re-indexing, HNSW indexes | Done | [`tagging.py`](tagging.py), [`embed_index.py`](embed_index.py), [`NB3`](NB3_Tagging_and_Embeddings.ipynb) |
 | M4 | MARBERTv2 emotion/needs classifier, ONNX INT8, crisis guardrail | Done | [`m4/README.md`](m4/README.md) |
 | M5 | FastAPI + LangGraph API, SSE contract, remote embeddings + FTS fallback, Cloud Run / Render deployment | Done | [`backend/README.md`](backend/README.md) |
 | M6 | Kotlin/Compose client with Room cache and Media3 playback | Done | [`android/README.md`](android/README.md) |
@@ -136,7 +136,7 @@ kalima/
   ffmpeg, uploaded to R2, transcribed with faster-whisper, and chunked with timestamps.
 - **M3 — Understanding.** Each chunk receives constrained emotion/topic tags and explicitly cited
   verse IDs (invalid tags and invented verse references are dropped), then verses and chunks are
-  embedded with `BAAI/bge-m3` and indexed with HNSW.
+  embedded with Gemini `gemini-embedding-001` at 1024 dimensions and indexed with HNSW.
 
 ## Quick start (end-to-end)
 
@@ -146,10 +146,10 @@ kalima/
 - A Supabase project with the `vector` extension available.
 - A Google Drive folder for the Colab notebooks and data.
 - A Cloudflare R2 bucket plus public base URL.
-- A Hugging Face account with an Inference Providers token (`HF_TOKEN`) and an HF Model Repo for the NB2 emotion artifacts (or local `emotion_model/` artifacts).
+- A Gemini API key (`LLM_API_KEY`) with access to chat and `gemini-embedding-001` embeddings.
+- Optional Hugging Face account/Model Repo for the NB2 emotion artifacts (or keep them locally in `backend/emotion_model/`). `HF_TOKEN` is only needed if that model repo is private; HF Inference is no longer used for embeddings.
 - A Google Cloud project for Cloud Run, or a Render account for the free-tier backup.
 - JDK 17 and Android SDK 35 for the client.
-- Optional: an API key for Gemini (or any OpenAI-compatible LLM).
 
 ### 1. Supabase schema
 
@@ -234,11 +234,9 @@ that cell after the quota resets before running training/export.
 
 ### 6. Run NB3 — tags and embeddings
 
-Open [`NB3_Tagging_and_Embeddings.ipynb`](NB3_Tagging_and_Embeddings.ipynb) with a T4 GPU. It
-tags sermon chunks with constrained emotions/topics/verse references, then embeds verses and chunks
-with bge-m3 and builds HNSW indexes. Progress is checkpointed in `work/tags.jsonl`; reruns skip
-completed chunks. The notebook uses 4 chunks per tagging request and refuses to start embeddings
-until every chunk is tagged. If the tagging cell stops on a Gemini quota, rerun it after reset.
+Open [`NB3_Tagging_and_Embeddings.ipynb`](NB3_Tagging_and_Embeddings.ipynb) on a **CPU runtime** (no GPU or local model is needed). It tags sermon chunks with constrained emotions/topics/verse references using `LLM_API_KEY`, then re-embeds **all 31,102 verses and 29 chunks** with Gemini `gemini-embedding-001` at `outputDimensionality=1024`, using `RETRIEVAL_DOCUMENT`, `batchEmbedContents` (up to 100 texts per request) and `work/embedding_checkpoint.jsonl`. It then rebuilds HNSW indexes and runs a `RETRIEVAL_QUERY` smoke test. Tags remain resumable in `work/tags.jsonl`; the notebook uses 4 chunks per request and refuses to start embeddings until every chunk is tagged. If tagging or embedding stops on a Gemini quota, rerun that cell after reset; the embedding checkpoint skips already-committed batches.
+
+**Migration warning:** the vectors currently stored from the old bge-m3 run are not compatible with Gemini query vectors. Re-embedding overwrites every row (it does not filter `where embedding is null`). Keep `EMBEDDINGS_ENABLED=false` on Render while NB3 re-indexes, then set it back to `true` and restart. Exact runbook: [backend/README.md](backend/README.md#re-indexing-with-gemini).
 
 ### 7. Run the backend
 
@@ -248,7 +246,7 @@ python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 Copy-Item .env.example .env
-# edit .env: DATABASE_URL, LLM_API_KEY, HF_TOKEN, HF_EMOTION_REPO_ID; optionally API_KEY
+# edit .env: DATABASE_URL, LLM_API_KEY; optional HF_EMOTION_REPO_ID (HF_TOKEN only for a private model repo), API_KEY
 uvicorn app.main:app --reload --port 8000
 ```
 
@@ -258,11 +256,13 @@ Verify:
 curl.exe -s http://127.0.0.1:8000/healthz
 ```
 
-The backend is lightweight: it uses `onnxruntime` for the emotion classifier and calls Hugging Face
-Inference for bge-m3 query embeddings; PyTorch / `sentence-transformers` are not installed. If HF
-times out or is unavailable, PostgreSQL FTS is used automatically. Deploy the `backend/` folder to
-**Google Cloud Run** (or Render Free as backup) with the exact commands and secret setup in
-[backend/README.md](backend/README.md). No re-indexing of the 31,102 stored vectors is needed.
+The backend is lightweight: it uses `onnxruntime` for the emotion classifier and calls Gemini's
+`gemini-embedding-001:embedContent` for 1024-d query embeddings with the same `LLM_API_KEY`;
+PyTorch / `sentence-transformers` / Hugging Face Inference are not used. If Gemini times out or is
+unavailable, PostgreSQL FTS is used automatically. Deploy the `backend/` folder to **Google Cloud
+Run** (or Render Free as backup) with the exact commands and secret setup in
+[backend/README.md](backend/README.md). The embedding-model migration requires the one-time Gemini
+NB3 re-index above before semantic vector search is meaningful.
 
 ### 8. Build the Android client
 
@@ -321,12 +321,12 @@ cd ..\android
 | Area | Command | Tests |
 |---|---|---|
 | M2 — Bible/local ingestion, chunking, ffmpeg normalization | `pytest test_m2.py -q` | **8** |
-| M3 — constrained tagging, checkpoint resume, Gemini retry/quota handling, list/dict JSON responses | `pytest test_m3.py -q` | **15** |
-| M2 + M3 | `pytest test_m2.py test_m3.py -q` | **23** |
+| M3 — tagging, Gemini batch embeddings, retries, checkpoint resume, list/dict JSON | `pytest test_m3.py -q` | **25** |
+| M2 + M3 | `pytest test_m2.py test_m3.py -q` | **33** |
 | M4 — crisis routing, thresholds, export/data contract, seed-generator retries | `pytest m4/test_m4.py -q` | **53** |
-| M5 — offline API, remote embedder + FTS fallback, emotion provisioning, graph branches, retrieval, sessions | `cd backend && pytest -q` | **79** |
+| M5 — offline API, Gemini embedder + FTS fallback, emotion provisioning, graph branches, retrieval, sessions | `cd backend && pytest -q` | **81** |
 | M6 — SSE parser, metadata decoding, Room cache/journal, formatting | `cd android && ./gradlew testDebugUnitTest` | **19** |
-| **Total** | | **174** |
+| **Total** | | **186** |
 
 The backend tests are offline: no database, model download, or network is required. M2/M3/M4 and
 backend counts were run on 2026-12-14; the Android figure is the number of JVM `@Test` methods in
@@ -358,7 +358,7 @@ the repository, which the CI workflow runs on JDK 17.
 - **Free-tier cold starts.** Cloud Run scale-to-zero and Render free spin-down include platform
   scheduling and container startup; sub-2-second cold starts are not guaranteed by those platforms.
   The app no longer loads a local embedding model; the small ONNX emotion classifier warms in the
-  background and remote HF embeddings are fetched per request (with FTS fallback).
+  background and remote Gemini embeddings are fetched per request (with FTS fallback).
 - **No repository license file.** The code is currently all rights reserved by default; add an
   explicit license before distributing it.
 
@@ -371,7 +371,7 @@ the repository, which the CI workflow runs on JDK 17.
 - Move sessions to Redis/Postgres and add deployment-grade observability.
 - Signed Android release, device/emulator E2E, and chapter-level reader endpoints.
 - Expand the Church Fathers corpus with reviewed, licensed sources; add pagination and offline audio.
-- Evaluate recall quality of remote bge-m3 + FTS fusion and consider a remote reranker if needed.
+- Evaluate recall quality of Gemini embeddings + FTS fusion and consider a remote reranker if needed.
 
 ## License and privacy
 

@@ -1,14 +1,16 @@
 """Runtime configuration. Every knob is an environment variable (or .env entry)."""
 from __future__ import annotations
 
+import logging
 from functools import lru_cache
 
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-DEFAULT_HF_EMBEDDING_URL = (
-    "https://router.huggingface.co/hf-inference/models/BAAI/bge-m3/pipeline/feature-extraction"
-)
+DEFAULT_GEMINI_API_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
+DEFAULT_EMBEDDING_MODEL = "gemini-embedding-001"
+DEFAULT_EMBEDDING_DIM = 1024
+log = logging.getLogger(__name__)
 
 
 class Settings(BaseSettings):
@@ -43,12 +45,13 @@ class Settings(BaseSettings):
     hf_emotion_repo_id: str = ""
     hf_emotion_revision: str = "main"
     hf_emotion_timeout_sec: float = Field(default=180.0, gt=0, le=900)
+    hf_token: SecretStr | None = None  # optional: read access for a private emotion Model Repo
 
-    # -- remote query embeddings (Hugging Face Inference API; no local model) ---
+    # -- remote query embeddings (Gemini Developer API; no local model) -------
     embeddings_enabled: bool = True
-    embedding_model: str = "BAAI/bge-m3"
-    hf_token: SecretStr | None = None
-    hf_embedding_url: str = DEFAULT_HF_EMBEDDING_URL
+    embedding_model: str = DEFAULT_EMBEDDING_MODEL
+    embedding_dimensions: int = Field(default=DEFAULT_EMBEDDING_DIM, ge=1, le=3072)
+    gemini_api_base_url: str = DEFAULT_GEMINI_API_BASE_URL
     embed_timeout_sec: float = Field(default=8.0, gt=0, le=60)
     embed_cooldown_sec: float = Field(default=30.0, ge=0, le=3600)
 
@@ -82,6 +85,26 @@ class Settings(BaseSettings):
     def _normalize_dsn(cls, value: str) -> str:
         return value.strip().replace("postgresql+psycopg://", "postgresql://")
 
+    @field_validator("embedding_model", mode="before")
+    @classmethod
+    def _require_gemini_embedding_model(cls, value):
+        # Existing Render/Cloud Run env files may still say BAAI/bge-m3 from the
+        # previous deployment. Ignore that stale override instead of calling an
+        # unsupported embedContent model after auto-deploy.
+        requested = str(value or "").strip()
+        if requested and requested != DEFAULT_EMBEDDING_MODEL:
+            log.warning("Ignoring EMBEDDING_MODEL=%r; this schema requires %s (1024-d)",
+                        requested, DEFAULT_EMBEDDING_MODEL)
+        return DEFAULT_EMBEDDING_MODEL
+
+    @field_validator("embedding_dimensions", mode="before")
+    @classmethod
+    def _require_embedding_dimension(cls, value):
+        if value not in (None, "") and str(value).strip() != str(DEFAULT_EMBEDDING_DIM):
+            log.warning("Ignoring EMBEDDING_DIMENSIONS=%r; halfvec(1024) requires %d",
+                        value, DEFAULT_EMBEDDING_DIM)
+        return DEFAULT_EMBEDDING_DIM
+
     @property
     def cors_origins(self) -> list[str]:
         return [origin.strip() for origin in self.allowed_origins.split(",") if origin.strip()]
@@ -90,9 +113,15 @@ class Settings(BaseSettings):
     def llm_enabled(self) -> bool:
         if not self.llm_model:
             return False
+        return self.llm_api_key_value is not None
+
+    @property
+    def llm_api_key_value(self) -> str | None:
+        """Plain Gemini key for request headers only; never include in public_dict."""
         if not self.llm_api_key:
-            return False
-        return bool(self.llm_api_key.get_secret_value().strip())
+            return None
+        value = self.llm_api_key.get_secret_value().strip()
+        return value or None
 
     @property
     def db_configured(self) -> bool:
@@ -114,7 +143,8 @@ class Settings(BaseSettings):
             "environment": self.environment,
             "embeddings_enabled": self.embeddings_enabled,
             "embedding_model": self.embedding_model,
-            "hf_embedding_url": self.hf_embedding_url or DEFAULT_HF_EMBEDDING_URL,
+            "embedding_dimensions": self.embedding_dimensions,
+            "gemini_api_base_url": self.gemini_api_base_url or DEFAULT_GEMINI_API_BASE_URL,
             "hf_token_configured": self.hf_token_value is not None,
             "hf_emotion_repo_id": self.hf_emotion_repo_id or None,
             "emotion_model_dir": self.emotion_model_dir,

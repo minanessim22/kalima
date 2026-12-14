@@ -145,7 +145,7 @@ def test_embedding_failure_degrades_to_fts_only():
 
 
 def test_remote_embedding_timeout_degrades_to_fts_only():
-    settings = make_settings(top_verses=2, hf_token="hf_test", embed_timeout_sec=1.0)
+    settings = make_settings(top_verses=2, llm_api_key="gemini_test_key", embed_timeout_sec=1.0)
     repo = FakeRepo(fts_rows=[_verse_row("MAT-11-28")])
 
     def handler(request: httpx.Request) -> httpx.Response:

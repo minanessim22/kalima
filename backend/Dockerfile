@@ -1,8 +1,8 @@
 # syntax=docker/dockerfile:1.7
 
 # Kalima API - lightweight CPU image for Google Cloud Run and Render.
-# No PyTorch / sentence-transformers / local bge-m3 weights: query embeddings are
-# fetched from Hugging Face Inference at request time. Cold start and RAM stay low.
+# No PyTorch / sentence-transformers / local embedding weights: query embeddings
+# come from Gemini gemini-embedding-001 over HTTP at request time. Cold start and RAM stay low.
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \

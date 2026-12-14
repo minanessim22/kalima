@@ -1,6 +1,8 @@
 import asyncio, json, sys, types, pytest
+import httpx
 from pathlib import Path
 import tagging as T
+import embed_index as E
 
 KNOWN = {"MAT-11-28", "PSA-23-1"}
 
@@ -235,3 +237,268 @@ def test_tag_all_stops_on_daily_quota_and_keeps_checkpoint_empty(tmp_path):
     assert stats["daily_quota"] is True and stats["ok"] == 0
     assert client.calls == 1
     assert T.load_done(ck) == {}
+
+
+# ----------------------------------------------------------------------------------
+# Gemini gemini-embedding-001 (1024-d) re-indexing: HTTP, retries, checkpoint (offline)
+# ----------------------------------------------------------------------------------
+def _gemini_vector(first: float = 3.0) -> list[float]:
+    values = [0.0] * 1024
+    values[0] = first
+    values[1] = 4.0 if first == 3.0 else 0.0
+    return values
+
+
+def test_gemini_batch_embed_request_dimensions_and_normalization():
+    captured = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["url"] = str(request.url)
+        captured["key"] = request.headers.get("x-goog-api-key")
+        captured["body"] = json.loads(request.content)
+        count = len(captured["body"]["requests"])
+        return httpx.Response(200, json={"embeddings": [
+            {"values": _gemini_vector(3.0)} for _ in range(count)
+        ]})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        embedder = E.GeminiEmbedder("test-gemini-key", rpm=0, client=client)
+        vectors = embedder.batch_embed(["الأولى", "الثانية"], task_type=E.TASK_DOCUMENT)
+
+    assert captured["url"] == "https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:batchEmbedContents"
+    assert captured["key"] == "test-gemini-key"
+    requests = captured["body"]["requests"]
+    assert len(requests) == 2
+    assert requests[0] == {
+        "model": "models/gemini-embedding-001",
+        "content": {"parts": [{"text": "الأولى"}]},
+        "taskType": "RETRIEVAL_DOCUMENT",
+        "outputDimensionality": 1024,
+    }
+    assert requests[1]["content"]["parts"][0]["text"] == "الثانية"
+    assert len(vectors) == 2 and len(vectors[0]) == 1024
+    assert vectors[0][0] == pytest.approx(0.6) and vectors[0][1] == pytest.approx(0.8)
+    assert sum(x * x for x in vectors[0]) == pytest.approx(1.0)
+
+
+def test_gemini_query_uses_retrieval_query_task_and_embeds_with_llm_key(monkeypatch):
+    captured = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["url"] = str(request.url)
+        captured["body"] = json.loads(request.content)
+        return httpx.Response(200, json={"embedding": {"values": _gemini_vector(3.0)}})
+
+    monkeypatch.setenv("LLM_API_KEY", " colab-gemini-secret ")
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        embedder = E.make_embedder(rpm=0, client=client)
+        vector = embedder.embed_query("سلام")
+    assert captured["url"].endswith("/models/gemini-embedding-001:embedContent")
+    assert captured["body"] == {
+        "model": "models/gemini-embedding-001",
+        "content": {"parts": [{"text": "سلام"}]},
+        "taskType": "RETRIEVAL_QUERY",
+        "outputDimensionality": 1024,
+    }
+    assert len(vector) == 1024
+    assert vector[0] == pytest.approx(0.6) and vector[1] == pytest.approx(0.8)
+
+
+def test_gemini_missing_key_and_oversize_batch_fail_before_network(monkeypatch):
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+    with pytest.raises(RuntimeError, match="LLM_API_KEY"):
+        E.make_embedder()
+    embedder = E.GeminiEmbedder("key", rpm=0)
+    with pytest.raises(ValueError, match="at most 100"):
+        embedder.batch_embed(["x"] * 101)
+    embedder.close()
+
+
+def test_gemini_429_retries_with_server_delay_then_succeeds():
+    sleeps = []
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(429, json={"error": {"code": 429, "status": "RESOURCE_EXHAUSTED",
+                "message": "You exceeded your current quota.", "details": [
+                    {"@type": "type.googleapis.com/google.rpc.QuotaFailure", "violations": [
+                        {"quotaId": "GenerateRequestsPerMinutePerProjectPerModel-FreeTier"}]},
+                    {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "23s"},
+                ]}})
+        return httpx.Response(200, json={"embeddings": [{"values": _gemini_vector(3.0)}]})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        embedder = E.GeminiEmbedder("key", rpm=0, client=client, sleep=sleeps.append,
+                                    rand=lambda a, b: 0.0)
+        vectors = embedder.batch_embed(["نص"])
+    assert calls == 2 and sleeps == [23.0]
+    assert len(vectors) == 1 and vectors[0][0] == pytest.approx(0.6)
+
+
+def test_gemini_daily_quota_stops_without_sleeping_or_retrying():
+    sleeps = []
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(429, json={"error": {"code": 429, "status": "RESOURCE_EXHAUSTED",
+            "message": "Quota exceeded for requests per day.", "details": [
+                {"retryDelay": "45706s"},
+                {"violations": [{"quotaId": "EmbedRequestsPerDayPerProjectPerModel-FreeTier"}]},
+            ]}})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        embedder = E.GeminiEmbedder("key", rpm=0, client=client, sleep=sleeps.append)
+        with pytest.raises(E.EmbeddingQuotaExhausted, match="quota"):
+            embedder.batch_embed(["نص"])
+    assert calls == 1 and sleeps == []
+
+
+def test_gemini_fatal_400_or_401_does_not_retry():
+    calls = 0
+    sleeps = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(400, json={"error": {"code": 400, "status": "INVALID_ARGUMENT",
+                                           "message": "API key not valid"}})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        embedder = E.GeminiEmbedder("bad", rpm=0, client=client, sleep=sleeps.append)
+        with pytest.raises(E.EmbeddingError, match="HTTP 400"):
+            embedder.embed_query("سلام")
+    assert calls == 1 and sleeps == []
+
+
+def test_gemini_bad_response_count_and_dimension_raise_without_checkpoint(tmp_path):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"embeddings": [{"values": [0.1] * 768}]})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        embedder = E.GeminiEmbedder("key", rpm=0, client=client)
+        with pytest.raises(E.EmbeddingResponseError, match="dimension 768"):
+            embedder.batch_embed(["نص"])
+
+
+class _FakeResult:
+    def __init__(self, rows): self._rows = list(rows)
+    def fetchall(self): return list(self._rows)
+
+
+class _FakeCursor:
+    def __init__(self, conn): self.conn = conn
+    def __enter__(self): return self
+    def __exit__(self, *exc): return False
+    def executemany(self, sql, params):
+        assert "embedding=%s::halfvec" in sql
+        self.conn.pending.extend(params)
+
+
+class _FakeConn:
+    def __init__(self, state):
+        self.state = state
+        self.pending = []
+    def __enter__(self): return self
+    def __exit__(self, *exc): return False
+    def execute(self, sql, params=None):
+        self.state.setdefault("selects", []).append(sql)
+        table = "verses" if " from verses " in sql else "sermon_chunks"
+        return _FakeResult(self.state[table])
+    def cursor(self): return _FakeCursor(self)
+    def commit(self):
+        self.state.setdefault("committed", []).extend(p[1] for p in self.pending)
+        self.pending.clear()
+
+
+class _FakeGeminiEmbedder:
+    def __init__(self, *, batch_size=2, fail_at=None):
+        self.model = E.EMBEDDING_MODEL
+        self.dimensions = E.EMBEDDING_DIM
+        self.batch_size = batch_size
+        self.fail_at = fail_at
+        self.calls = []
+
+    def batch_embed(self, texts, *, task_type=E.TASK_DOCUMENT):
+        if self.fail_at is not None and len(self.calls) == self.fail_at:
+            raise E.EmbeddingQuotaExhausted("daily quota reset pending")
+        self.calls.append((list(texts), task_type))
+        vectors = []
+        for i, _ in enumerate(texts):
+            vec = [0.0] * 1024
+            vec[i % 1024] = 1.0
+            vectors.append(tuple(vec))
+        return vectors
+
+
+def _fake_state():
+    return {"verses": [(1, "one"), (2, "two"), (3, "three"), (4, "four")],
+            "sermon_chunks": [(7, "chunk seven")]}
+
+
+def test_embed_table_overwrites_all_rows_batches_and_resumes(tmp_path):
+    state = _fake_state()
+    ck = tmp_path / "embedding_checkpoint.jsonl"
+    factory = lambda dsn: _FakeConn(state)
+    embedder = _FakeGeminiEmbedder(batch_size=2)
+
+    stats = E.embed_table("fake-dsn", embedder, "verses", batch=2, checkpoint=ck,
+                          connection_factory=factory)
+    assert stats == {"table": "verses", "rows": 4, "already_current": 0,
+                     "embedded": 4, "remaining": 0}
+    assert [len(call[0]) for call in embedder.calls] == [2, 2]
+    assert all(call[1] == E.TASK_DOCUMENT for call in embedder.calls)
+    assert state["committed"] == [1, 2, 3, 4]
+    assert len(state["selects"]) == 1 and "embedding is null" not in state["selects"][0].lower()
+    checkpoint = E.load_checkpoint(ck)
+    assert set(checkpoint) == {("verses", str(i)) for i in (1, 2, 3, 4)}
+
+    # A rerun after completion makes zero API calls and skips all rows.
+    again = _FakeGeminiEmbedder(batch_size=2)
+    second = E.embed_table("fake-dsn", again, "verses", batch=2, checkpoint=ck,
+                           connection_factory=factory)
+    assert second == {"table": "verses", "rows": 4, "already_current": 4,
+                      "embedded": 0, "remaining": 0}
+    assert again.calls == []
+
+
+def test_embed_table_quota_stop_keeps_completed_batches_and_changed_text_reembeds(tmp_path):
+    state = _fake_state()
+    ck = tmp_path / "embedding_checkpoint.jsonl"
+    factory = lambda dsn: _FakeConn(state)
+    quota_embedder = _FakeGeminiEmbedder(batch_size=2, fail_at=1)
+    with pytest.raises(E.EmbeddingQuotaExhausted):
+        E.embed_table("fake-dsn", quota_embedder, "verses", batch=2, checkpoint=ck,
+                      connection_factory=factory)
+    assert quota_embedder.calls == [(["one", "two"], E.TASK_DOCUMENT)]
+    assert state["committed"] == [1, 2]
+    assert set(E.load_checkpoint(ck)) == {("verses", "1"), ("verses", "2")}
+
+    # Quota reset: only remaining rows are sent.
+    resumed = _FakeGeminiEmbedder(batch_size=2)
+    stats = E.embed_table("fake-dsn", resumed, "verses", batch=2, checkpoint=ck,
+                          connection_factory=factory)
+    assert resumed.calls == [(["three", "four"], E.TASK_DOCUMENT)]
+    assert stats["already_current"] == 2 and stats["embedded"] == 2 and stats["remaining"] == 0
+
+    # If normalized text changes, only that row is re-embedded on a later run.
+    state["verses"][1] = (2, "two changed")
+    changed = _FakeGeminiEmbedder(batch_size=2)
+    stats = E.embed_table("fake-dsn", changed, "verses", batch=2, checkpoint=ck,
+                          connection_factory=factory)
+    assert changed.calls == [(["two changed"], E.TASK_DOCUMENT)]
+    assert stats == {"table": "verses", "rows": 4, "already_current": 3,
+                     "embedded": 1, "remaining": 0}
+
+
+def test_checkpoint_ignores_other_model_and_dimensions(tmp_path):
+    ck = tmp_path / "embedding_checkpoint.jsonl"
+    ck.write_text(json.dumps({"table": "verses", "id": "1", "model": "BAAI/bge-m3",
+                              "dimensions": 1024, "sha256": "old"}) + "\n" +
+                  json.dumps({"table": "verses", "id": "2", "model": E.EMBEDDING_MODEL,
+                              "dimensions": 768, "sha256": "old"}) + "\n", encoding="utf-8")
+    assert E.load_checkpoint(ck) == {}
