@@ -1,4 +1,4 @@
-"""Hybrid retrieval: remote-HF query vector + Postgres FTS fused with RRF.
+"""Hybrid retrieval: Jina query vector + Postgres FTS fused with RRF.
 
 Everything returned here is a database row. Verse text is copied verbatim from
 `text_diacritized` (whitespace-normalised only), commentaries keep their father
@@ -6,7 +6,9 @@ attribution, and sermon references keep the stored timestamps.
 
 Query vectors come from ``Embedder`` (Jina ``jina-embeddings-v3`` at 1024
 dimensions). If that remote call times out or fails, the vector side is skipped
-and PostgreSQL FTS still returns results; the result is marked degraded.
+and PostgreSQL FTS still returns results; the result is marked degraded. The same
+FTS-only fallback covers a vector SQL failure/timeout (for example while the HNSW
+index is being rebuilt) with reason ``vector_search_failed``.
 """
 from __future__ import annotations
 
@@ -160,11 +162,21 @@ class RetrievalService:
 
         verse_rows_vector: list[dict] = []
         verse_rows_fts: list[dict] = []
-        try:
-            if vector is not None:
+        if vector is not None:
+            try:
                 literal = vector_literal(vector)
                 verse_rows_vector = await asyncio.to_thread(
                     self._repo.search_verses_vector, literal, self._settings.vector_top_k)
+            except Exception as exc:  # noqa: BLE001 - e.g. statement timeout before HNSW rebuild
+                # A vector DB timeout must not discard the FTS fallback: without HNSW
+                # indexes a sequential scan can exceed statement_timeout. Broaden the
+                # FTS query, skip sermon vector search, and return safe degraded results.
+                log.warning("verse vector search failed (%s); using PostgreSQL FTS only",
+                            type(exc).__name__)
+                reasons.append("vector_search_failed")
+                vector = None
+                fts_query = fts_fallback_query(query)
+        try:
             if query:
                 verse_rows_fts = await asyncio.to_thread(
                     self._repo.search_verses_fts, fts_query, self._settings.fts_top_k)
@@ -192,7 +204,8 @@ class RetrievalService:
         verses = await self._attach_commentaries(verses)
 
         sermons = await self._retrieve_sermons(fts_query, vector, self._emotions(emotions), reasons)
-        degraded = any(reason in {"embedding_unavailable", "rerank_failed"} for reason in reasons)
+        degraded = any(reason in {"embedding_unavailable", "vector_search_failed", "rerank_failed"}
+                       for reason in reasons)
         return RetrievalResult(verses=verses, sermons=sermons, query=query,
                                degraded=degraded, reasons=reasons)
 

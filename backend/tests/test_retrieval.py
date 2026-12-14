@@ -56,16 +56,19 @@ class FakeEmbedder:
 
 class FakeRepo:
     def __init__(self, *, vector_rows=(), fts_rows=(), sermon_vector_rows=(),
-                 sermon_fts_rows=(), commentary_rows=()):
+                 sermon_fts_rows=(), commentary_rows=(), vector_error=False):
         self.vector_rows = list(vector_rows)
         self.fts_rows = list(fts_rows)
         self.sermon_vector_rows = list(sermon_vector_rows)
         self.sermon_fts_rows = list(sermon_fts_rows)
         self.commentary_rows = list(commentary_rows)
+        self.vector_error = vector_error
         self.calls: list[tuple] = []
 
     def search_verses_vector(self, vector: str, limit: int) -> list[dict]:
         self.calls.append(("verses_vector", limit))
+        if self.vector_error:
+            raise TimeoutError("simulated vector statement timeout")
         return list(self.vector_rows)
 
     def search_verses_fts(self, query: str, limit: int) -> list[dict]:
@@ -182,6 +185,25 @@ def test_missing_jina_key_degrades_to_fts_even_when_gemini_chat_key_exists():
     assert embedder.status()["provider"] == "jina"
     assert embedder.status()["state"] == "error"
     assert embedder.status()["error"] == "JINA_API_KEY is not configured"
+
+
+def test_vector_db_timeout_or_missing_hnsw_degrades_to_fts_only():
+    settings = make_settings(top_verses=2)
+    repo = FakeRepo(vector_error=True, fts_rows=[_verse_row("MAT-11-28")],
+                    sermon_vector_rows=[_sermon_row(7)], sermon_fts_rows=[_sermon_row(8)])
+    embedder = FakeEmbedder()
+    service = RetrievalService(repo, embedder, NoopReranker(), settings)
+    result = asyncio.run(service.retrieve(
+        query_text="انا مدايق من الشغل ومش عارف اعمل ايه", emotions=["burnout"]))
+    assert embedder.calls == 1
+    assert "vector_search_failed" in result.reasons
+    assert "embedding_unavailable" not in result.reasons
+    assert result.degraded is True
+    assert ("verses_vector", 20) in repo.calls
+    assert not any(call[0] == "sermons_vector" for call in repo.calls)
+    assert ("verses_fts", "مدايق OR الشغل OR عارف OR اعمل", 20) in repo.calls
+    assert [verse.id for verse in result.verses] == ["MAT-11-28"]
+    assert [sermon.chunk_id for sermon in result.sermons] == [8]
 
 
 def test_embedder_exception_degrades_to_fts_only():

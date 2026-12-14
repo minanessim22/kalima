@@ -22,7 +22,7 @@ POST /api/v1/chat/stream
 | Component | Runtime |
 |---|---|
 | Query embedding | Async `httpx` POST to Jina `https://api.jina.ai/v1/embeddings`, body `{model: jina-embeddings-v3, task: retrieval.query, dimensions: 1024, normalized: true, input: [query]}`, authenticated by `Authorization: Bearer <JINA_API_KEY>` |
-| Fallback retrieval | If Jina times out / returns 4xx/5xx / bad payload or `JINA_API_KEY` is missing, skip the vector search and use PostgreSQL FTS automatically (`meta.degraded=true`, reason `embedding_unavailable`). The fallback broadens the FTS query to content words joined with OR so a full natural-language message still retrieves results. |
+| Fallback retrieval | If Jina times out / returns 4xx/5xx / bad payload or `JINA_API_KEY` is missing, skip the vector search and use PostgreSQL FTS automatically (`meta.degraded=true`, reason `embedding_unavailable`). If the verse vector SQL itself times out or fails (for example before HNSW indexes are rebuilt), it also degrades to FTS-only with reason `vector_search_failed` instead of dropping the whole retrieval. Both fallbacks broaden the FTS query to content words joined with OR so a full natural-language message still retrieves results. |
 | Emotion classifier | ONNX Runtime INT8, local `emotion_model/` or auto-downloaded from a Hugging Face Model Repo |
 | Not installed | PyTorch, `sentence-transformers`, any local embedding weights, local cross-encoder reranker |
 | Server | Single uvicorn worker, `--port ${PORT:-8080}`, one background warm-up task (eager ONNX session + tiny warm inference, low-memory sequential ORT options, no activation arena) |
@@ -245,7 +245,7 @@ cd backend
 pytest -q
 ```
 
-**82 offline tests** cover placeholder streaming/substitution, zero-hallucination prompt invariants, emotion-service fallbacks and artifact provisioning, Jina embedder request/OpenAI-style parsing/normalization/error/caching behavior, separate Jina/Gemini key handling, stale env handling, RRF retrieval and commentary joins, FTS fallback when the embedder times out or raises or when `JINA_API_KEY` is missing (including tolerant fallback-query construction and SQL parameter order), graph branches, LLM failure fallback, session memory, SSE contract, API key auth, rate limiting, validation, verse/sermon endpoints and settings. HTTP tests use `httpx.MockTransport`; no live Jina/Gemini call is made.
+**83 offline tests** cover placeholder streaming/substitution, zero-hallucination prompt invariants, emotion-service fallbacks and artifact provisioning, Jina embedder request/OpenAI-style parsing/normalization/error/caching behavior, separate Jina/Gemini key handling, stale env handling, RRF retrieval and commentary joins, FTS fallback when the embedder times out or raises, when `JINA_API_KEY` is missing, or when the vector SQL times out before HNSW is rebuilt (including tolerant fallback-query construction and SQL parameter order), graph branches, LLM failure fallback, session memory, SSE contract, API key auth, rate limiting, validation, verse/sermon endpoints and settings. HTTP tests use `httpx.MockTransport`; no live Jina/Gemini call is made.
 
 ## Deploy to Google Cloud Run
 
@@ -460,7 +460,7 @@ backend/
 │   │                           #   emotions, retrieval, repository, reranker (noop), llm, ...
 │   └── api/                    # chat (SSE), verses, sermons, health
 ├── vendor/                     # verbatim copies of M1 arabic.py + M4 emotions.py
-├── tests/                      # 82 offline tests (no DB / model / network)
+├── tests/                      # 83 offline tests (no DB / model / network)
 ├── emotion_model/              # M4 artifacts (auto-downloaded if HF_EMOTION_REPO_ID is set)
 ├── Dockerfile                  # python:3.12-slim, no torch; CMD honours $PORT
 ├── requirements.txt            # lightweight inference-only dependencies

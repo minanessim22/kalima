@@ -324,9 +324,9 @@ cd ..\android
 | M3 — tagging, Jina batch embeddings, RPM/TPM pacing, retries, checkpoint resume | `pytest test_m3.py -q` | **28** |
 | M2 + M3 | `pytest test_m2.py test_m3.py -q` | **36** |
 | M4 — crisis routing, thresholds, export/data contract, seed-generator retries | `pytest m4/test_m4.py -q` | **53** |
-| M5 — offline API, Jina embedder + FTS fallback, emotion provisioning, graph branches, retrieval, sessions | `cd backend && pytest -q` | **82** |
+| M5 — offline API, Jina embedder + FTS fallback, emotion provisioning, graph branches, retrieval, sessions | `cd backend && pytest -q` | **83** |
 | M6 — SSE parser, metadata decoding, Room cache/journal, formatting | `cd android && ./gradlew testDebugUnitTest` | **19** |
-| **Total** | | **190** |
+| **Total** | | **191** |
 
 The backend tests are offline: no database, model download, or network is required. M2/M3/M4 and
 backend counts were run on 2026-12-14; the Android figure is the number of JVM `@Test` methods in
