@@ -91,6 +91,37 @@ def test_warmup_never_raises():
     asyncio.run(EmotionService(exploding_factory).warmup())
 
 
+def test_artifact_loader_runs_before_classifier_factory():
+    events: list[str] = []
+    classifier = _FakeClassifier()
+
+    async def loader():
+        events.append("download-or-verify-artifacts")
+
+    def factory():
+        events.append("load-onnx")
+        return classifier
+
+    service = EmotionService(factory, asset_loader=loader)
+    state = asyncio.run(service.classify("أنا مدايق من الشغل"))
+    assert state.source == "model"
+    assert events == ["download-or-verify-artifacts", "load-onnx"]
+
+
+def test_artifact_loader_failure_uses_heuristic_without_calling_factory():
+    def factory():
+        raise AssertionError("factory must not run when provisioning failed")
+
+    async def loader():
+        raise RuntimeError("HF Model Repo unavailable")
+
+    service = EmotionService(factory, asset_loader=loader)
+    state = asyncio.run(service.classify("أشعر بقلق شديد"))
+    assert state.source == "heuristic"
+    assert service.loaded is False
+    assert "HF Model Repo unavailable" in service.status()["error"]
+
+
 def test_crisis_addendum_mentions_human_help_and_no_numbers():
     assert "أب اعتراف" in CRISIS_ADDENDUM
     assert "متخصص" in CRISIS_ADDENDUM

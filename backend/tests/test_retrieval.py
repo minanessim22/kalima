@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import asyncio
 
+import httpx
 import pytest
 
-from app.services.embedder import vector_literal
+from app.services.embedder import Embedder, vector_literal
 from app.services.repository import Repository
 from app.services.reranker import NoopReranker
-from app.services.retriever import RetrievalError, RetrievalService, rrf_fuse
+from app.services.retriever import RetrievalError, RetrievalService, fts_fallback_query, rrf_fuse
 from tests.fakes import make_settings
 
 
@@ -95,6 +96,14 @@ def test_vector_literal_format():
     assert vector_literal((0.5, -1.0)) == "[0.5,-1]"
 
 
+def test_fts_fallback_query_keeps_content_words_and_drops_fillers():
+    query = "انا مدايق من الشغل ومش عارف اعمل ايه"
+    assert fts_fallback_query(query) == "مدايق OR الشغل OR عارف OR اعمل"
+    assert fts_fallback_query("التعب") == "التعب"
+    # No content words: keep the original query rather than emitting an empty tsquery.
+    assert fts_fallback_query("من في على") == "من في على"
+
+
 def test_retrieve_fuses_vector_and_fts_and_joins_commentaries():
     settings = make_settings(top_verses=3, max_commentaries_per_verse=2)
     repo = FakeRepo(
@@ -128,6 +137,45 @@ def test_embedding_failure_degrades_to_fts_only():
     settings = make_settings(top_verses=2)
     repo = FakeRepo(fts_rows=[_verse_row("MAT-11-28")])
     service = RetrievalService(repo, FakeEmbedder(vector=None), NoopReranker(), settings)
+    result = asyncio.run(service.retrieve(query_text="أنا قلقان"))
+    assert "embedding_unavailable" in result.reasons
+    assert result.degraded is True
+    assert not any(call[0] == "verses_vector" for call in repo.calls)
+    assert [verse.id for verse in result.verses] == ["MAT-11-28"]
+
+
+def test_remote_embedding_timeout_degrades_to_fts_only():
+    settings = make_settings(top_verses=2, hf_token="hf_test", embed_timeout_sec=1.0)
+    repo = FakeRepo(fts_rows=[_verse_row("MAT-11-28")])
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("simulated HF timeout", request=request)
+
+    async def scenario():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            embedder = Embedder(settings, client=client)
+            service = RetrievalService(repo, embedder, NoopReranker(), settings)
+            return await service.retrieve(query_text=query), embedder
+
+    query = "انا مدايق من الشغل ومش عارف اعمل ايه"
+    result, embedder = asyncio.run(scenario())
+    assert "embedding_unavailable" in result.reasons
+    assert result.degraded is True
+    assert not any(call[0] == "verses_vector" for call in repo.calls)
+    assert ("verses_fts", "مدايق OR الشغل OR عارف OR اعمل", 20) in repo.calls
+    assert ("sermons_fts", "مدايق OR الشغل OR عارف OR اعمل", 20, []) in repo.calls
+    assert [verse.id for verse in result.verses] == ["MAT-11-28"]
+    assert embedder.status()["state"] == "error"
+
+
+def test_embedder_exception_degrades_to_fts_only():
+    class ExplodingEmbedder:
+        async def encode(self, text: str):
+            raise RuntimeError("unexpected transport failure")
+
+    settings = make_settings(top_verses=2)
+    repo = FakeRepo(fts_rows=[_verse_row("MAT-11-28")])
+    service = RetrievalService(repo, ExplodingEmbedder(), NoopReranker(), settings)
     result = asyncio.run(service.retrieve(query_text="أنا قلقان"))
     assert "embedding_unavailable" in result.reasons
     assert result.degraded is True
@@ -183,3 +231,23 @@ def test_sermon_list_sql_uses_valid_and_clauses(monkeypatch):
     assert captured["sql"].count("and exists") == 2
     assert "where s.audio_url <> ''" in captured["sql"]
     assert captured["params"] == ["burnout", "hope", 10]
+
+
+def test_sermon_fts_sql_parameter_order_matches_placeholders(monkeypatch):
+    repo = Repository(make_settings())
+    captured: list[tuple[str, list]] = []
+
+    def fake_fetch(sql: str, params):
+        captured.append((sql, list(params)))
+        return []
+
+    monkeypatch.setattr(repo, "_fetch", fake_fetch)
+    repo.search_sermons_fts("قلقان", 5)
+    repo.search_sermons_fts("قلقان", 5, ["anxiety", "grief"])
+
+    sql_plain, params_plain = captured[0]
+    assert sql_plain.count("%s") == len(params_plain) == 3
+    assert params_plain == ["قلقان", "قلقان", 5]
+    sql_filtered, params_filtered = captured[1]
+    assert sql_filtered.count("%s") == len(params_filtered) == 4
+    assert params_filtered == ["قلقان", "قلقان", ["anxiety", "grief"], 5]

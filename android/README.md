@@ -21,7 +21,7 @@ It talks only to the M5 backend over HTTPS and keeps a local Room cache/journal.
 
 1. **Empathy Chat** (`ui/chat`)
    * Streams `POST /api/v1/chat/stream` over SSE and renders `status`, `text` deltas, and the final `metadata`.
-   * Shows a friendly *“بنصحّي الخادم…”* state when a sleeping HF Space returns 502/503/504 or the first event is slow.
+   * Shows a friendly *“بنصحّي الخادم…”* state when a sleeping/scale-to-zero backend returns 502/503/504 or the first event is slow.
    * Renders verbatim **Verse Cards** (expandable multi-father commentaries), timestamped **Sermon Cards**, and the deterministic **Crisis Safety Card** when `safety.addendum_applied`.
    * Stop / retry controls, session id persisted across launches, “new conversation” reset.
 2. **Bible & Commentaries Reader** (`ui/reader`)
@@ -43,7 +43,7 @@ It talks only to the M5 backend over HTTPS and keeps a local Room cache/journal.
 | Chat streaming | `POST /api/v1/chat/stream` (SSE frames: `status` / `text` / `metadata` / `error`) |
 | Verse + commentaries | `GET /api/v1/verses/{verse_id}` |
 | Sermon browse | `GET /api/v1/sermons?emotion=&topic=&limit=` |
-| Optional shared secret | `X-API-Key` header (only when the Space sets `API_KEY`) |
+| Optional shared secret | `X-API-Key` header (only when the backend sets `API_KEY`) |
 
 The client never invents scripture: verse text comes from `metadata.verses[]` / the verse endpoint, sermon audio from `metadata.sermons[]`, and the crisis copy from `safety.addendum`. The chat bubble shows only the server-streamed prose.
 
@@ -79,17 +79,17 @@ android/
 **Option A — `local.properties` (recommended, never committed):**
 
 ```properties
-rafiq.baseUrl=https://<user>-<space>.hf.space
+rafiq.baseUrl=https://<your-cloud-run-or-render-url>
 rafiq.apiKey=your-optional-api-key
 ```
 
 **Option B — Gradle properties:**
 
 ```bash
-./gradlew assembleDebug -Prafiq.baseUrl=https://<user>-<space>.hf.space -Prafiq.apiKey=secret
+./gradlew assembleDebug -Prafiq.baseUrl=https://<your-cloud-run-or-render-url> -Prafiq.apiKey=secret
 ```
 
-**Option C — default:** the template falls back to `https://your-space.hf.space`, so replace it before shipping.
+**Option C — default:** the build template still falls back to its old placeholder URL, so always set `rafiq.baseUrl` before shipping.
 
 > `API_KEY` in a client APK is extractable. Use it as a coarse abuse filter only; do not treat it as a secret.
 
@@ -138,13 +138,13 @@ Built on Windows with Gradle 8.9, JDK 17 and Android SDK 35:
 
 No phone or emulator was attached to the build machine, so the UI itself was not
 exercised at runtime here — install with `./gradlew installDebug` on a device/emulator
-for the end-to-end check against the M5 Space.
+for the end-to-end check against the deployed M5 backend (Cloud Run or Render).
 
 ## Behaviour details
 
-### HF Space cold starts
+### Free-tier backend cold starts
 
-Free Spaces sleep. The client:
+Cloud Run scale-to-zero and Render free instances sleep. The client:
 1. uses a 20 s connect / 120 s read timeout;
 2. retries up to 3 times with 2–6 s backoff on connection failures and 502/503/504,
    emitting `ChatEvent.Waking` so the chat UI shows *“بنصحّي الخادم… أول تشغيل ممكن

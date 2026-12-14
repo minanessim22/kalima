@@ -6,6 +6,10 @@ from functools import lru_cache
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+DEFAULT_HF_EMBEDDING_URL = (
+    "https://router.huggingface.co/hf-inference/models/BAAI/bge-m3/pipeline/feature-extraction"
+)
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -35,18 +39,22 @@ class Settings(BaseSettings):
 
     # -- M4 emotion classifier -------------------------------------------------
     emotion_model_dir: str = "emotion_model"
-    emotion_threads: int = Field(default=2, ge=1, le=8)
+    emotion_threads: int = Field(default=1, ge=1, le=8)
+    hf_emotion_repo_id: str = ""
+    hf_emotion_revision: str = "main"
+    hf_emotion_timeout_sec: float = Field(default=180.0, gt=0, le=900)
 
-    # -- embeddings / reranker -------------------------------------------------
+    # -- remote query embeddings (Hugging Face Inference API; no local model) ---
     embeddings_enabled: bool = True
     embedding_model: str = "BAAI/bge-m3"
-    embedding_max_seq_len: int = Field(default=256, ge=32, le=8192)
-    embed_timeout_sec: float = Field(default=25.0, gt=0)
-    torch_threads: int = Field(default=2, ge=1, le=8)
+    hf_token: SecretStr | None = None
+    hf_embedding_url: str = DEFAULT_HF_EMBEDDING_URL
+    embed_timeout_sec: float = Field(default=8.0, gt=0, le=60)
+    embed_cooldown_sec: float = Field(default=30.0, ge=0, le=3600)
+
+    # Kept for backward-compatible env files. Reranking is not loaded in the
+    # lightweight image (no torch/sentence-transformers); RRF order is used.
     rerank_enabled: bool = False
-    rerank_model: str = "BAAI/bge-reranker-v2-m3"
-    rerank_candidates: int = Field(default=12, ge=2, le=50)
-    rerank_top_n: int = Field(default=4, ge=1, le=20)
 
     # -- retrieval -------------------------------------------------------------
     vector_top_k: int = Field(default=20, ge=1, le=100)
@@ -56,10 +64,10 @@ class Settings(BaseSettings):
     top_sermons: int = Field(default=3, ge=0, le=10)
     max_commentaries_per_verse: int = Field(default=4, ge=0, le=20)
 
-    # -- LLM (Gemini 2.5 Flash by default, any OpenAI-compatible endpoint) -----
+    # -- LLM (Gemini 3.1 Flash-Lite by default, any OpenAI-compatible endpoint) -
     llm_api_key: SecretStr | None = None
     llm_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
-    llm_model: str = "gemini-2.5-flash"
+    llm_model: str = "gemini-3.1-flash-lite"
     llm_temperature: float = Field(default=0.55, ge=0.0, le=1.5)
     llm_max_tokens: int = Field(default=420, ge=60, le=2048)
     llm_timeout_sec: float = Field(default=40.0, gt=0)
@@ -90,6 +98,14 @@ class Settings(BaseSettings):
     def db_configured(self) -> bool:
         return bool(self.database_url)
 
+    @property
+    def hf_token_value(self) -> str | None:
+        """Plain HF token for request headers only; never include in public_dict."""
+        if not self.hf_token:
+            return None
+        value = self.hf_token.get_secret_value().strip()
+        return value or None
+
     def public_dict(self) -> dict:
         """Safe summary for /healthz. Never contains the DSN or any secret."""
         return {
@@ -98,6 +114,10 @@ class Settings(BaseSettings):
             "environment": self.environment,
             "embeddings_enabled": self.embeddings_enabled,
             "embedding_model": self.embedding_model,
+            "hf_embedding_url": self.hf_embedding_url or DEFAULT_HF_EMBEDDING_URL,
+            "hf_token_configured": self.hf_token_value is not None,
+            "hf_emotion_repo_id": self.hf_emotion_repo_id or None,
+            "emotion_model_dir": self.emotion_model_dir,
             "rerank_enabled": self.rerank_enabled,
             "llm_model": self.llm_model if self.llm_enabled else None,
             "db_configured": self.db_configured,
@@ -108,4 +128,3 @@ class Settings(BaseSettings):
 @lru_cache
 def get_settings() -> Settings:
     return Settings()
-

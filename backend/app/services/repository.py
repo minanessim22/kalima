@@ -189,7 +189,8 @@ class Repository:
                            emotions: Sequence[str] = ()) -> list[dict]:
         fragment, emotion_params = _emotion_filter(emotions, "k.emotion_tags")
         sql = _FTS_SERMON_SQL.format(emotion_filter=fragment)
-        return self._fetch(sql, [query, *emotion_params, query, limit])
+        # SQL placeholder order is: score query, where query, optional emotion array(s), limit.
+        return self._fetch(sql, [query, query, *emotion_params, limit])
 
     def fetch_commentaries(self, verse_ids: Sequence[str]) -> list[dict]:
         if not verse_ids:

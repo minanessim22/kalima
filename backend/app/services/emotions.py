@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from arabic import normalize_ar
@@ -76,8 +76,14 @@ def heuristic_detect(text: str) -> DetectedStateOut:
 class EmotionService:
     """Lazy ONNX classifier with a rule-based fallback; safe to share across requests."""
 
-    def __init__(self, classifier_factory: Callable[[], EmotionClassifier | None]):
+    def __init__(
+        self,
+        classifier_factory: Callable[[], EmotionClassifier | None],
+        *,
+        asset_loader: Callable[[], Awaitable[object]] | None = None,
+    ):
         self._factory = classifier_factory
+        self._asset_loader = asset_loader
         self._classifier: EmotionClassifier | None = None
         self._attempted = False
         self._error: str | None = None
@@ -105,6 +111,8 @@ class EmotionService:
                 return self._classifier
             self._attempted = True
             try:
+                if self._asset_loader is not None:
+                    await self._asset_loader()
                 classifier = await asyncio.to_thread(self._factory)
             except Exception as exc:  # noqa: BLE001 - missing artifacts must not crash the app
                 self._error = f"{type(exc).__name__}: {exc}"
@@ -137,7 +145,9 @@ def classifier_factory(model_dir: str | Path, *, threads: int = 2) -> Callable[[
     def factory() -> EmotionClassifier | None:
         if not (path / "model_int8.onnx").exists():
             raise FileNotFoundError(f"M4 ONNX model not found at {path / 'model_int8.onnx'}")
-        return EmotionClassifier(path, threads=threads)
+        classifier = EmotionClassifier(path, threads=threads, low_memory=True)
+        classifier.warmup()
+        return classifier
 
     return factory
 

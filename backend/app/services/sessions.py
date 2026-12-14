@@ -1,6 +1,6 @@
 """In-memory, TTL-bounded conversation memory.
 
-HF Spaces free tier has no Redis, so memory is process-local: it survives
+Free-tier deployments have no Redis, so memory is process-local: it survives
 requests but not a restart/redeploy. That is fine for short pastoral chats and
 is documented in the README. The store keeps only the last few turns and never
 writes user text to logs.

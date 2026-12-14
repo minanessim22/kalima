@@ -38,7 +38,7 @@ flowchart LR
 
   subgraph Models
     D["MARBERTv2 ONNX INT8<br/>8 emotions · 4 needs<br/>+ rule-based crisis detector"]
-    G["Gemini 2.5 Flash<br/>or Qwen-compatible LLM"]
+    G["Gemini 3.1 Flash-Lite<br/>or Qwen-compatible LLM"]
   end
 
   subgraph Data["Grounded data"]
@@ -77,10 +77,10 @@ flowchart LR
 | API | FastAPI 0.115+, Pydantic v2, pydantic-settings, uvicorn |
 | Orchestration | LangGraph 0.2.60+, three-node empathy state machine |
 | Emotion / needs | UBC-NLP/MARBERTv2, 8 emotions + 4 needs, ONNX INT8, per-label thresholds |
-| Retrieval | Supabase Postgres, pgvector `halfvec(1024)`, generated FTS columns, Reciprocal Rank Fusion, optional bge-reranker |
-| Embeddings | BAAI/bge-m3, 1024 dimensions |
+| Retrieval | Supabase Postgres, pgvector `halfvec(1024)`, generated FTS columns, Reciprocal Rank Fusion, automatic FTS fallback when remote embeddings fail |
+| Embeddings | BAAI/bge-m3, 1024 dimensions, stored in Supabase; backend queries Hugging Face Inference API asynchronously with `HF_TOKEN` (no local model) |
 | Sermon audio | faster-whisper `large-v3`, ffmpeg-normalized 48 kbps mono Opus, Cloudflare R2 |
-| LLM | Gemini 2.5 Flash via the OpenAI-compatible endpoint by default; any compatible endpoint (e.g., Qwen) via configuration |
+| LLM | Gemini 3.1 Flash-Lite via the OpenAI-compatible endpoint by default; any compatible endpoint (e.g., Qwen) via configuration |
 
 ## Repository layout
 
@@ -108,7 +108,7 @@ kalima/
 │   └── README.md
 ├── m4/                                # M4: MARBERTv2 training, ONNX INT8 export, crisis rules
 │   └── README.md
-├── backend/                           # M5: FastAPI + LangGraph + HF Spaces deployment
+├── backend/                           # M5: FastAPI + LangGraph, Cloud Run / Render deployment
 │   └── README.md
 ├── android/                           # M6: Kotlin + Compose client
 │   └── README.md
@@ -123,7 +123,7 @@ kalima/
 | M2 | Bible + sermon ingestion, Whisper, semantic chunks, R2 | Done | [`002_sources.sql`](002_sources.sql), [`books.py`](books.py), [`chunking.py`](chunking.py), [`ingest_bible.py`](ingest_bible.py), [`ingest_sermons.py`](ingest_sermons.py), [`NB1`](NB1_Ingestion_and_Whisper.ipynb), [`tools/README.md`](tools/README.md) |
 | M3 | LLM tagging, bge-m3 embeddings, HNSW indexes | Done | [`tagging.py`](tagging.py), [`embed_index.py`](embed_index.py), [`NB3`](NB3_Tagging_and_Embeddings.ipynb) |
 | M4 | MARBERTv2 emotion/needs classifier, ONNX INT8, crisis guardrail | Done | [`m4/README.md`](m4/README.md) |
-| M5 | FastAPI + LangGraph API, SSE contract, HF Spaces deployment | Done | [`backend/README.md`](backend/README.md) |
+| M5 | FastAPI + LangGraph API, SSE contract, remote embeddings + FTS fallback, Cloud Run / Render deployment | Done | [`backend/README.md`](backend/README.md) |
 | M6 | Kotlin/Compose client with Room cache and Media3 playback | Done | [`android/README.md`](android/README.md) |
 
 ### M1–M3 at a glance
@@ -146,7 +146,8 @@ kalima/
 - A Supabase project with the `vector` extension available.
 - A Google Drive folder for the Colab notebooks and data.
 - A Cloudflare R2 bucket plus public base URL.
-- A Hugging Face account for the Docker Space.
+- A Hugging Face account with an Inference Providers token (`HF_TOKEN`) and an HF Model Repo for the NB2 emotion artifacts (or local `emotion_model/` artifacts).
+- A Google Cloud project for Cloud Run, or a Render account for the free-tier backup.
 - JDK 17 and Android SDK 35 for the client.
 - Optional: an API key for Gemini (or any OpenAI-compatible LLM).
 
@@ -225,7 +226,8 @@ transcodes to 48 kbps mono Opus with ffmpeg, uploads to R2, and ingests idempote
 Open [`m4/NB2_Emotion_MARBERT_ONNX.ipynb`](m4/NB2_Emotion_MARBERT_ONNX.ipynb) with a T4 GPU. Follow
 [m4/README.md](m4/README.md) for the data generation → training → ONNX export path. The artifacts
 (`model_int8.onnx`, tokenizer, `thresholds.json`, `labels.json`, `manifest.json`) go to
-`MyDrive/kalima/work/emotion_m4/` and are copied into `backend/emotion_model/` for deployment.
+`MyDrive/kalima/work/emotion_m4/`. For deployment, either place their contents in `backend/emotion_model/`
+or upload them to a Hugging Face Model Repo and set `HF_EMOTION_REPO_ID` so the backend auto-downloads them.
 
 Generation is resumable. If Gemini's daily quota stops the data cell before ~1200 examples, rerun
 that cell after the quota resets before running training/export.
@@ -244,10 +246,9 @@ until every chunk is tagged. If the tagging cell stops on a Gemini quota, rerun 
 cd backend
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-pip install torch --index-url https://download.pytorch.org/whl/cpu
 pip install -r requirements.txt
 Copy-Item .env.example .env
-# edit .env: DATABASE_URL, LLM_API_KEY, and optionally API_KEY
+# edit .env: DATABASE_URL, LLM_API_KEY, HF_TOKEN, HF_EMOTION_REPO_ID; optionally API_KEY
 uvicorn app.main:app --reload --port 8000
 ```
 
@@ -257,9 +258,11 @@ Verify:
 curl.exe -s http://127.0.0.1:8000/healthz
 ```
 
-Deploy as a Docker Space on Hugging Face with the `backend/` contents and Space secrets. Full
-Docker, secret, and troubleshooting instructions are in
-[backend/README.md](backend/README.md).
+The backend is lightweight: it uses `onnxruntime` for the emotion classifier and calls Hugging Face
+Inference for bge-m3 query embeddings; PyTorch / `sentence-transformers` are not installed. If HF
+times out or is unavailable, PostgreSQL FTS is used automatically. Deploy the `backend/` folder to
+**Google Cloud Run** (or Render Free as backup) with the exact commands and secret setup in
+[backend/README.md](backend/README.md). No re-indexing of the 31,102 stored vectors is needed.
 
 ### 8. Build the Android client
 
@@ -267,7 +270,7 @@ Create `android/local.properties` (never commit it). The current build still use
 `rafiq.*` property names and package ID:
 
 ```properties
-rafiq.baseUrl=https://<user>-<space>.hf.space
+rafiq.baseUrl=https://<your-cloud-run-or-render-url>
 rafiq.apiKey=<optional-api-key>
 ```
 
@@ -321,9 +324,9 @@ cd ..\android
 | M3 — constrained tagging, checkpoint resume, Gemini retry/quota handling, list/dict JSON responses | `pytest test_m3.py -q` | **15** |
 | M2 + M3 | `pytest test_m2.py test_m3.py -q` | **23** |
 | M4 — crisis routing, thresholds, export/data contract, seed-generator retries | `pytest m4/test_m4.py -q` | **53** |
-| M5 — offline API, graph branches, placeholders, retrieval, sessions | `cd backend && pytest -q` | **60** |
+| M5 — offline API, remote embedder + FTS fallback, emotion provisioning, graph branches, retrieval, sessions | `cd backend && pytest -q` | **79** |
 | M6 — SSE parser, metadata decoding, Room cache/journal, formatting | `cd android && ./gradlew testDebugUnitTest` | **19** |
-| **Total** | | **155** |
+| **Total** | | **174** |
 
 The backend tests are offline: no database, model download, or network is required. M2/M3/M4 and
 backend counts were run on 2026-12-14; the Android figure is the number of JVM `@Test` methods in
@@ -352,8 +355,10 @@ the repository, which the CI workflow runs on JDK 17.
 - **Android runtime testing.** The release APK has been built and measured, but no physical device
   or emulator was used for end-to-end UI testing in this build environment. The release build is
   unsigned until a signing config is added.
-- **Free-tier cold starts.** HF Spaces sleep; the first request after sleep can take one to two
-  minutes while the container and embedding model load.
+- **Free-tier cold starts.** Cloud Run scale-to-zero and Render free spin-down include platform
+  scheduling and container startup; sub-2-second cold starts are not guaranteed by those platforms.
+  The app no longer loads a local embedding model; the small ONNX emotion classifier warms in the
+  background and remote HF embeddings are fetched per request (with FTS fallback).
 - **No repository license file.** The code is currently all rights reserved by default; add an
   explicit license before distributing it.
 
@@ -366,7 +371,7 @@ the repository, which the CI workflow runs on JDK 17.
 - Move sessions to Redis/Postgres and add deployment-grade observability.
 - Signed Android release, device/emulator E2E, and chapter-level reader endpoints.
 - Expand the Church Fathers corpus with reviewed, licensed sources; add pagination and offline audio.
-- Evaluate retrieval quality with the optional bge-reranker enabled.
+- Evaluate recall quality of remote bge-m3 + FTS fusion and consider a remote reranker if needed.
 
 ## License and privacy
 

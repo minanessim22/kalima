@@ -37,10 +37,13 @@ def make_settings(**overrides: Any) -> Settings:
         rate_limit_chat_per_min=0,
         warmup_on_start=False,
         rerank_enabled=False,
+        hf_token=None,
+        hf_emotion_repo_id="",
+        llm_model="gemini-3.1-flash-lite",
         log_level="WARNING",
     )
     defaults.update(overrides)
-    return Settings(**defaults)
+    return Settings(_env_file=None, **defaults)
 
 
 def make_verse(

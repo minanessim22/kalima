@@ -1,11 +1,13 @@
-# CPU-first install: Dockerfile installs torch from the CPU wheel index BEFORE this file.
+# Lightweight inference-only stack: no torch, no sentence-transformers, no local bge-m3.
+# Query embeddings use Hugging Face Inference over httpx; ONNX Runtime runs M4 locally.
 fastapi>=0.115,<1
 uvicorn>=0.30,<1
 pydantic>=2.8,<3
 pydantic-settings>=2.4,<3
 langgraph>=0.2.60,<2
 openai>=1.50,<3
+httpx>=0.27,<1
 psycopg[binary,pool]>=3.2,<4
-sentence-transformers>=3.2,<7
+onnxruntime>=1.21,<2
+tokenizers>=0.19,<1
 numpy>=1.26,<3
-

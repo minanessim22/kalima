@@ -1,13 +1,18 @@
-"""Hybrid retrieval: pgvector + Postgres FTS fused with RRF, then optional rerank.
+"""Hybrid retrieval: remote-HF query vector + Postgres FTS fused with RRF.
 
 Everything returned here is a database row. Verse text is copied verbatim from
 `text_diacritized` (whitespace-normalised only), commentaries keep their father
 attribution, and sermon references keep the stored timestamps.
+
+Query vectors come from ``Embedder`` (Hugging Face Inference API for bge-m3). If
+that remote call times out or fails, the vector side is skipped and PostgreSQL
+FTS still returns results; the result is marked degraded with a reason.
 """
 from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
@@ -21,6 +26,31 @@ log = logging.getLogger("app.retrieval")
 
 _COMMENTARY_MAX_CHARS = 1500
 _SERMON_EXCERPT_CHARS = 320
+_FTS_STOPWORDS = frozenset({
+    "انا", "انت", "انتي", "احنا", "هم", "هي", "هو", "هذا", "هذه", "ذلك", "التي", "الذي",
+    "من", "في", "على", "علي", "إلى", "الي", "اللي", "عن", "مع", "او", "أو", "ثم", "لكن", "بس", "ما", "لا",
+    "لم", "لن", "قد", "كان", "كانت", "يكون", "تكون", "مش", "مفيش", "ايه", "ايش", "ليه",
+    "ليش", "ازاي", "كيف", "عشان", "علشان", "كل", "هنا", "هناك", "عايز", "عاوز", "ممكن", "لازم",
+})
+
+
+def fts_fallback_query(query: str, *, max_terms: int = 10) -> str:
+    """Turn a normalized natural-language message into a tolerant OR query.
+
+    ``websearch_to_tsquery('simple', <whole message>)`` ANDs every word, so a
+    pastoral chat message almost never matches. Only the FTS-only fallback uses
+    this OR form; normal hybrid retrieval keeps the exact query for precision.
+    """
+    terms: list[str] = []
+    for token in re.findall(r"[^\W\d_]+", query, flags=re.UNICODE):
+        bare = token[1:] if len(token) > 2 and token[0] in "وفب" else token
+        if len(token) < 3 or token in _FTS_STOPWORDS or bare in _FTS_STOPWORDS:
+            continue
+        if token not in terms:
+            terms.append(token)
+        if len(terms) >= max_terms:
+            break
+    return " OR ".join(terms) if terms else query
 
 
 class RetrievalError(RuntimeError):
@@ -116,9 +146,17 @@ class RetrievalService:
 
         vector: tuple[float, ...] | None = None
         if self._settings.embeddings_enabled and query:
-            vector = await self._embedder.encode(query)
+            try:
+                vector = await self._embedder.encode(query)
+            except Exception as exc:  # noqa: BLE001 - remote embedder failure must degrade to FTS
+                log.warning("query embedder raised %s; using PostgreSQL FTS only", type(exc).__name__)
+                vector = None
             if vector is None:
                 reasons.append("embedding_unavailable")
+
+        # With no query vector, broaden FTS so a full natural-language message
+        # still finds scripture/sermons instead of AND-ing every spoken word.
+        fts_query = fts_fallback_query(query) if vector is None else query
 
         verse_rows_vector: list[dict] = []
         verse_rows_fts: list[dict] = []
@@ -129,7 +167,7 @@ class RetrievalService:
                     self._repo.search_verses_vector, literal, self._settings.vector_top_k)
             if query:
                 verse_rows_fts = await asyncio.to_thread(
-                    self._repo.search_verses_fts, query, self._settings.fts_top_k)
+                    self._repo.search_verses_fts, fts_query, self._settings.fts_top_k)
         except Exception as exc:  # noqa: BLE001 - normalize to RetrievalError
             raise RetrievalError(f"verse search failed: {type(exc).__name__}") from exc
 
@@ -153,7 +191,7 @@ class RetrievalService:
         verses = candidates[: self._settings.top_verses]
         verses = await self._attach_commentaries(verses)
 
-        sermons = await self._retrieve_sermons(query, vector, self._emotions(emotions), reasons)
+        sermons = await self._retrieve_sermons(fts_query, vector, self._emotions(emotions), reasons)
         degraded = any(reason in {"embedding_unavailable", "rerank_failed"} for reason in reasons)
         return RetrievalResult(verses=verses, sermons=sermons, query=query,
                                degraded=degraded, reasons=reasons)

@@ -564,9 +564,10 @@ def dataset_counts(examples: Sequence[Example]) -> dict[str, dict[str, int]]:
 class EmotionClassifier:
     """ONNX Runtime INT8 classifier. Thread-safe for read-only inference after load."""
 
-    def __init__(self, model_dir: str | Path, *, threads: int = 2):
+    def __init__(self, model_dir: str | Path, *, threads: int = 2, low_memory: bool = False):
         self.model_dir = Path(model_dir)
         self.threads = max(1, int(threads))
+        self.low_memory = bool(low_memory)
         thr_path = self.model_dir / "thresholds.json"
         self.thresholds = Thresholds.load(thr_path) if thr_path.exists() else DEFAULT_THRESHOLDS
         self._session = None
@@ -598,7 +599,14 @@ class EmotionClassifier:
 
         opts = ort.SessionOptions()
         opts.intra_op_num_threads = self.threads
+        opts.inter_op_num_threads = 1
+        opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
         opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        if self.low_memory:
+            # Cloud Run/Render fit: do not keep a large reusable activation arena.
+            # Slight recomputation/latency cost, materially lower idle/peak RSS.
+            opts.enable_cpu_mem_arena = False
+            opts.enable_mem_pattern = False
         sess = ort.InferenceSession(str(onnx_path), sess_options=opts,
                                     providers=["CPUExecutionProvider"])
         inputs = tuple(i.name for i in sess.get_inputs())
@@ -611,6 +619,15 @@ class EmotionClassifier:
         self._input_names, self._output_names = inputs, outputs
         log.info("loaded %s (%.1f MB, %d threads)", onnx_path.name,
                  onnx_path.stat().st_size / 1e6, self.threads)
+
+    def warmup(self) -> None:
+        """Eagerly create the ONNX session and run one tiny inference for the backend.
+
+        Called from a worker thread during background warm-up so the first real
+        pastoral message does not pay session/kernel initialization latency.
+        """
+        self._load()
+        self.logits("أنا")
 
     # -- inference --------------------------------------------------------------
     def logits(self, text: str) -> tuple[list[float], list[float]]:

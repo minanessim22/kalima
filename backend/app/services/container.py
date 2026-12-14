@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 from app.config import Settings
 from app.models import FeatureOut
 from app.services.embedder import Embedder
+from app.services.emotion_assets import EmotionModelProvisioner
 from app.services.emotions import EmotionService, classifier_factory
 from app.services.llm import DeterministicResponder, LLMStreamer, build_llm
 from app.services.repository import Repository
@@ -53,7 +54,10 @@ class Services:
         await self.embedder.warmup()
 
     async def aclose(self) -> None:
-        self.repository.close()
+        try:
+            await self.embedder.aclose()
+        finally:
+            self.repository.close()
 
     def features(self) -> dict[str, FeatureOut]:
         emotion = self.emotions.status()
@@ -98,6 +102,13 @@ def build_services(settings: Settings) -> Services:
     repository = Repository(settings)
     embedder = Embedder(settings)
     reranker = build_reranker(settings)
+    provisioner = EmotionModelProvisioner(
+        settings.emotion_model_dir,
+        settings.hf_emotion_repo_id,
+        token=settings.hf_token_value,
+        revision=settings.hf_emotion_revision,
+        timeout_sec=settings.hf_emotion_timeout_sec,
+    )
     retriever = RetrievalService(repository, embedder, reranker, settings)
     sessions = SessionStore(
         ttl_sec=settings.session_ttl_sec,
@@ -107,7 +118,8 @@ def build_services(settings: Settings) -> Services:
     return Services(
         settings=settings,
         emotions=EmotionService(
-            classifier_factory(settings.emotion_model_dir, threads=settings.emotion_threads)
+            classifier_factory(settings.emotion_model_dir, threads=settings.emotion_threads),
+            asset_loader=provisioner.ensure_available,
         ),
         retriever=retriever,
         llm=build_llm(settings),

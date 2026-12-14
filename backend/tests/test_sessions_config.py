@@ -5,7 +5,7 @@ import asyncio
 
 import pytest
 
-from app.config import Settings
+from app.config import DEFAULT_HF_EMBEDDING_URL, Settings
 from app.dependencies import RateLimiter
 from app.services.sessions import SessionStore
 
@@ -39,7 +39,8 @@ def test_settings_normalizes_dsn_and_hides_secrets():
         allowed_origins="https://a.example, https://b.example",
         llm_api_key="super-secret",
         api_key="client-key",
-        llm_model="gemini-2.5-flash",
+        hf_token="hf_super_secret",
+        llm_model="gemini-3.1-flash-lite",
     )
     assert settings.database_url == "postgresql://user:pass@host:5432/db"
     assert settings.cors_origins == ["https://a.example", "https://b.example"]
@@ -47,13 +48,27 @@ def test_settings_normalizes_dsn_and_hides_secrets():
     public = str(settings.public_dict())
     assert "super-secret" not in public
     assert "client-key" not in public
+    assert "hf_super_secret" not in public
     assert "postgresql://" not in public
+    assert settings.hf_token_value == "hf_super_secret"
+    assert settings.public_dict()["hf_token_configured"] is True
 
 
 def test_settings_without_llm_key_reports_disabled():
-    settings = Settings(llm_api_key=None, llm_model="gemini-2.5-flash")
+    settings = Settings(_env_file=None, llm_api_key=None)
     assert settings.llm_enabled is False
     assert settings.public_dict()["llm_model"] is None
+    assert settings.llm_model == "gemini-3.1-flash-lite"
+
+
+def test_lightweight_remote_defaults():
+    settings = Settings(_env_file=None)
+    assert settings.llm_model == "gemini-3.1-flash-lite"
+    assert settings.hf_embedding_url == DEFAULT_HF_EMBEDDING_URL
+    assert settings.embedding_model == "BAAI/bge-m3"
+    assert settings.embed_timeout_sec <= 10.0
+    assert settings.public_dict()["hf_token_configured"] is False
+    assert settings.hf_token_value is None
 
 
 def test_rate_limiter_sliding_window():

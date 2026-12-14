@@ -79,7 +79,8 @@ python m4\make_seed_data.py --dry-run
 ```python
 from emotions import EmotionClassifier, CRISIS_ADDENDUM, CRISIS_LLM_HINT
 
-clf = EmotionClassifier(os.environ["EMOTION_MODEL_DIR"], threads=2)  # ~45 MB, CPU
+clf = EmotionClassifier(os.environ["EMOTION_MODEL_DIR"], threads=1, low_memory=True)  # CPU ONNX Runtime
+clf.warmup()  # optional: eagerly create the session + run one tiny inference off the event loop
 signal = clf.classify(user_text)
 
 if signal.crisis.triggered:          # critical OR elevated
@@ -100,7 +101,7 @@ Model directory layout consumed by `EmotionClassifier`:
 
 ```
 emotion_m4/
-├── model_int8.onnx        ~45 MB
+├── model_int8.onnx        ~163 MB (measured MARBERTv2 INT8 export; low_memory=True in the backend)
 ├── tokenizer/tokenizer.json
 ├── thresholds.json        per-label thresholds tuned on validation
 ├── labels.json            label order baked into the graph
@@ -121,7 +122,9 @@ emotion_m4/
   A licensed mental-health professional should review `CRISIS_ADDENDUM` and the phrase lists before
   release. False positives are preferred to false negatives.
 * **Thresholds** are per-label and tuned on a small validation split; re-tune after adding data.
-* **Latency** in `manifest.json` is measured on the training machine (CPU). Re-measure on the HF
-  Space's 2 vCPU before locking the "~30 ms" figure.
-* MARBERTv2 has a ~128k token vocabulary; the INT8 export is ~45 MB and the HF Space loads it once at
-  startup.
+* **Latency** in `manifest.json` is measured on the training machine (CPU). Re-measure in the target
+  Cloud Run / Render container before locking a latency figure. The backend passes `low_memory=True`
+  (sequential ORT execution, no activation arena/memory pattern) and calls `warmup()` during its
+  background startup task; the first real request therefore avoids session/kernel initialization.
+* MARBERTv2 has a large multilingual token vocabulary; the measured INT8 export is ~163 MB. It is
+  loaded once per process at background startup (or auto-downloaded from `HF_EMOTION_REPO_ID`).
