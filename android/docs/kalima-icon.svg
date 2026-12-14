@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 108 108" role="img" aria-labelledby="title desc">
+  <title id="title">Kalima — كلمة</title>
+  <desc id="desc">An ivory open page under a small flame of the Word, haloed in warm gold on deep olive.</desc>
+  <rect width="108" height="108" rx="24" fill="#2F5241"/>
+  <path d="M29 58 C27 36 39 23 54 23 C69 23 81 36 79 58" fill="none" stroke="#D8B57E" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M54 27 C59 33 60 38 54 44 C48 38 49 33 54 27 Z" fill="#FAF7F2"/>
+  <path d="M54 45 C46 38 37 36 26 38 L26 73 C37 71 46 73 54 80 C62 73 71 71 82 73 L82 38 C71 36 62 38 54 45 Z" fill="#C39B62"/>
+  <path d="M52.2 48.3 C46 42.8 39 41 30 42.2 L30 69.3 C39 68.2 46 70 52.2 75 Z" fill="#FAF7F2"/>
+  <path d="M55.8 48.3 C62 42.8 69 41 78 42.2 L78 69.3 C69 68.2 62 70 55.8 75 Z" fill="#FAF7F2"/>
+</svg>

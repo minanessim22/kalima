@@ -8,13 +8,13 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <application
-        android:name=".RafiqApplication"
+        android:name=".KalimaApplication"
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:theme="@style/Theme.Rafiq"
+        android:theme="@style/Theme.Kalima"
         android:usesCleartextTraffic="false">
 
         <activity

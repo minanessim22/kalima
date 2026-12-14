@@ -1,14 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">رفيق</string>
-    <string name="app_tagline">مرافقك الروحي</string>
+    <string name="app_name">كلمة</string>
+    <string name="app_tagline">سلام لقلبك</string>
 
     <string name="nav_chat">المحادثة</string>
     <string name="nav_bible">الكتاب</string>
     <string name="nav_sermons">العظات</string>
     <string name="nav_journal">الدفتر</string>
 
-    <string name="chat_title">رفيق</string>
+    <string name="chat_title">كلمة</string>
     <string name="chat_new_chat">محادثة جديدة</string>
     <string name="chat_new_dialog_title">نبدأ من جديد؟</string>
     <string name="chat_new_dialog_body">المحادثة الحالية هتتقفل من الشاشة. الحفظ في الدفتر مش هيتأثر.</string>
@@ -16,11 +16,17 @@
     <string name="chat_send">إرسال</string>
     <string name="chat_stop">إيقاف</string>
     <string name="chat_empty_title">أنا هنا أسمعك</string>
-    <string name="chat_empty_body">من غير استعجال، احكي اللي تعبك أو فرحك. ممكن نبدأ من أي حاجة.</string>
-    <string name="chat_suggestion_1">أنا مدايق من الشغل</string>
-    <string name="chat_suggestion_2">حاسس بوحدة ومش عارف أتكلم</string>
-    <string name="chat_suggestion_3">محتاج أطمن قلبي شوية</string>
-    <string name="chat_assistant_label">رفيق</string>
+    <string name="chat_empty_body">مش لازم الكلام يكون مرتب. احكي اللي جواك بهدوء، وفينا ندوّر مع بعض على كلمة تسندك.</string>
+    <string name="chat_starters_label">ممكن نبدأ من هنا</string>
+    <string name="chat_suggestion_1">مدايق من الشغل</string>
+    <string name="chat_suggestion_2">حاسس بقلق</string>
+    <string name="chat_suggestion_3">نفسي في كلمة رجاء</string>
+    <string name="chat_suggestion_4">تعبان خالص</string>
+    <string name="chat_assistant_label">كلمة</string>
+    <string name="chat_show_all_refs">عرض كل المراجع (%1$d)</string>
+    <string name="chat_hide_refs">إخفاء المراجع</string>
+    <string name="chat_refs_verses">آيات للقلب</string>
+    <string name="chat_refs_sermons">من العظات</string>
     <string name="chat_interrupted">الرد اتوقف قبل ما يكمل.</string>
     <string name="chat_error_retry">جرّب تاني</string>
     <string name="degraded_note">الرد دلوقتي من غير بعض المراجع. جرّب تاني بعد شوية لو حبيت.</string>
@@ -110,4 +116,3 @@
     <string name="cd_expand">عرض الشروح</string>
     <string name="cd_collapse">إخفاء الشروح</string>
 </resources>
-

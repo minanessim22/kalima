@@ -266,12 +266,11 @@ NB3 re-index above before semantic vector search is meaningful.
 
 ### 8. Build the Android client
 
-Create `android/local.properties` (never commit it). The current build still uses the legacy
-`rafiq.*` property names and package ID:
+Create `android/local.properties` (never commit it). The Android client is branded **كلمة / Kalima** with package `com.kalima.app` (debug `com.kalima.app.debug`):
 
 ```properties
-rafiq.baseUrl=https://<your-cloud-run-or-render-url>
-rafiq.apiKey=<optional-api-key>
+kalima.baseUrl=https://kalima-api-kx0j.onrender.com
+kalima.apiKey=<same Render API_KEY if set>
 ```
 
 Build and test:
@@ -349,9 +348,10 @@ the repository, which the CI workflow runs on JDK 17.
   a model can still quote from memory in prose. A hard filter and evaluation harness are future work.
 - **Session memory is process-local TTL.** Restarting or redeploying the backend clears
   conversations; there is no Redis/Postgres session store yet.
-- **Legacy identifiers.** The Android package is still `com.rafiq.app`, the app label is `رفيق`, and
-  the Gradle properties are `rafiq.baseUrl` / `rafiq.apiKey`; the backend `app_name` still reports
-  the legacy name. Documentation uses **Kalima**; a full code/package rename is pending.
+- **Backend service metadata.** The Android client is fully rebranded to **كلمة / Kalima**
+  (`com.kalima.app`, label `كلمة`, `kalima.*` Gradle properties, tokenized serene UI and new launcher
+  icon — see [`android/README.md`](android/README.md)). The backend FastAPI `app_name` and a few
+  internal M4 temp-directory prefixes still use the legacy Rafiq name; they are not user-facing on Android.
 - **Android runtime testing.** The release APK has been built and measured, but no physical device
   or emulator was used for end-to-end UI testing in this build environment. The release build is
   unsigned until a signing config is added.
@@ -364,8 +364,7 @@ the repository, which the CI workflow runs on JDK 17.
 
 **Roadmap**
 
-- Rename Android package/branding and backend service metadata from the legacy `rafiq` identifiers
-  to Kalima.
+- Rename the remaining backend service metadata/internal M4 temp prefixes from legacy rafiq identifiers.
 - Add a hard output-side scripture-leak filter plus a golden-set evaluation for grounding.
 - Build a human-labeled emotion/needs holdout and publish honest calibration metrics.
 - Move sessions to Redis/Postgres and add deployment-grade observability.

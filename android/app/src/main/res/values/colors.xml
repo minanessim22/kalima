@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="rafiq_background_light">#FBF7F0</color>
-    <color name="rafiq_background_dark">#111416</color>
-    <color name="ic_launcher_background">#1F6F6B</color>
+    <color name="kalima_background_light">#FAF7F2</color>
+    <color name="kalima_background_dark">#161412</color>
+    <color name="ic_launcher_background">#2F5241</color>
 </resources>
-

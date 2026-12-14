@@ -19,29 +19,29 @@ fun localProperty(key: String): String? {
 fun String.asBuildConfigString(): String =
     "\"" + replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
-val rafiqBaseUrl: String =
-    (findProperty("rafiq.baseUrl") as String?)?.trim()?.takeIf { it.isNotEmpty() }
-        ?: localProperty("rafiq.baseUrl")
-        ?: "https://your-space.hf.space"
-val rafiqApiKey: String =
-    (findProperty("rafiq.apiKey") as String?)?.trim()?.takeIf { it.isNotEmpty() }
-        ?: localProperty("rafiq.apiKey")
+val kalimaBaseUrl: String =
+    (findProperty("kalima.baseUrl") as String?)?.trim()?.takeIf { it.isNotEmpty() }
+        ?: localProperty("kalima.baseUrl")
+        ?: "https://kalima-api-kx0j.onrender.com"
+val kalimaApiKey: String =
+    (findProperty("kalima.apiKey") as String?)?.trim()?.takeIf { it.isNotEmpty() }
+        ?: localProperty("kalima.apiKey")
         ?: ""
 
 android {
-    namespace = "com.rafiq.app"
+    namespace = "com.kalima.app"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.rafiq.app"
+        applicationId = "com.kalima.app"
         minSdk = 26
         targetSdk = 35
         versionCode = 1
         versionName = "0.6.0"
 
         vectorDrawables { useSupportLibrary = true }
-        buildConfigField("String", "BASE_URL", rafiqBaseUrl.asBuildConfigString())
-        buildConfigField("String", "API_KEY", rafiqApiKey.asBuildConfigString())
+        buildConfigField("String", "BASE_URL", kalimaBaseUrl.asBuildConfigString())
+        buildConfigField("String", "API_KEY", kalimaApiKey.asBuildConfigString())
     }
 
     buildTypes {
@@ -120,4 +120,3 @@ dependencies {
     testImplementation(libs.robolectric)
     testImplementation(libs.androidx.test.core)
 }
-

@@ -4,8 +4,24 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+    <!-- Kalima: an open page under a small flame of the Word, warm gold on deep olive. -->
     <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M48,22h12v26h26v12H60v26H48V60H22V48h26z" />
+        android:fillColor="#00000000"
+        android:strokeColor="#D8B57E"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M29,58 C27,36 39,23 54,23 C69,23 81,36 79,58" />
+    <path
+        android:fillColor="#FAF7F2"
+        android:pathData="M54,27 C59,33 60,38 54,44 C48,38 49,33 54,27 Z" />
+    <path
+        android:fillColor="#C39B62"
+        android:pathData="M54,45 C46,38 37,36 26,38 L26,73 C37,71 46,73 54,80 C62,73 71,71 82,73 L82,38 C71,36 62,38 54,45 Z" />
+    <path
+        android:fillColor="#FAF7F2"
+        android:pathData="M52.2,48.3 C46,42.8 39,41 30,42.2 L30,69.3 C39,68.2 46,70 52.2,75 Z" />
+    <path
+        android:fillColor="#FAF7F2"
+        android:pathData="M55.8,48.3 C62,42.8 69,41 78,42.2 L78,69.3 C69,68.2 62,70 55.8,75 Z" />
 </vector>
-

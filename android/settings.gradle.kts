@@ -16,6 +16,6 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "Rafiq"
+rootProject.name = "Kalima"
 include(":app")
 

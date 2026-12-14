@@ -10,11 +10,11 @@
 }
 
 # Keep generated serializers for the API DTOs used through reified decode calls.
--keep,includedescriptorclasses class com.rafiq.app.**$$serializer { *; }
--keepclassmembers class com.rafiq.app.** {
+-keep,includedescriptorclasses class com.kalima.app.**$$serializer { *; }
+-keepclassmembers class com.kalima.app.** {
     *** Companion;
 }
--keepclasseswithmembers class com.rafiq.app.** {
+-keepclasseswithmembers class com.kalima.app.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
 
