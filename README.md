@@ -84,9 +84,9 @@ flowchart LR
 
 ## Repository layout
 
-M1–M3 are implemented as **root-level file sets**; M4–M6 are folders. The Colab notebooks load
-M1–M3 from `MyDrive/kalima/m2/` and `MyDrive/kalima/m3/` (the Drive layout is described in the
-quick start below).
+M1–M3 are implemented as **root-level file sets**; M4–M6 are folders. On Drive, the M2 files live
+in `MyDrive/kalima/m2/` and the M3 modules in `MyDrive/kalima/m3/`; both NB2 and NB3 also add
+`m2/` to `sys.path` for the shared `arabic.py` / `books.py` (see the quick start below).
 
 ```text
 kalima/
@@ -186,22 +186,23 @@ MyDrive/kalima/
 ├── vandyck.json
 ├── audio_in/                  # optional local sermon audio + matching .info.json
 ├── m2/                        # arabic.py, books.py, chunking.py,
-│                              # ingest_bible.py, ingest_sermons.py
-├── m3/                        # arabic.py, books.py, tagging.py, embed_index.py
-├── m4/                        # all files from this repo's m4/ folder
+│                              # ingest_bible.py, ingest_sermons.py (from NB1)
+├── m3/                        # tagging.py, embed_index.py
+├── m4/                        # emotions.py, train_emotion.py, export_onnx.py,
+│                              # make_seed_data.py, seed_examples.jsonl, NB2 notebook
 └── work/                      # checkpoints, transcripts, embeddings
 ```
 
-`arabic.py` and `books.py` are needed in both `m2/` and `m3/` because the notebooks import from
-their own Drive folder only. NB1 uses `m2/`; NB3 uses `m3/`; the M4 notebook adds `m2/` and `m4/`.
+NB2 adds `m2/` + `m4/`; NB3 adds `m3/` + `m2/` (with `m2/` first, so both use the canonical
+`arabic.py` and `books.py` already uploaded for NB1). No duplicate copies are needed in `m3/`.
 
 Add these **Colab Secrets** (key icon → Notebook access):
 
 | Secret | Used by | Purpose |
 |---|---|---|
-| `DATABASE_URL` | NB1 / NB3 / M4 | Supabase session-pooler URI |
+| `DATABASE_URL` | NB1 / NB3 | Supabase session-pooler URI (not used by NB2) |
 | `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`, `R2_PUBLIC_BASE` | NB1 | Sermon audio storage |
-| `LLM_API_KEY` | NB3 / M4 | Gemini or other OpenAI-compatible key |
+| `LLM_API_KEY` | NB2 / NB3 | AI Studio Gemini key; the notebooks explicitly select the Gemini base URL + `gemini-2.5-flash`, so `LLM_BASE_URL` / `LLM_MODEL` secrets are not required |
 
 ### 4. Run NB1 — Bible and sermons
 
@@ -219,19 +220,23 @@ Upload the `.webm` / `.opus` / `.mp3` / `.m4a` file and its `.info.json` to
 `MyDrive/kalima/audio_in/`, then run the notebook's **2b) Local audio fallback** cell. It
 transcodes to 48 kbps mono Opus with ffmpeg, uploads to R2, and ingests idempotently.
 
-### 5. Run NB3 — tags and embeddings
-
-Open [`NB3_Tagging_and_Embeddings.ipynb`](NB3_Tagging_and_Embeddings.ipynb) with a T4 GPU. It
-tags sermon chunks with constrained emotions/topics/verse references, then embeds verses and chunks
-with bge-m3 and builds HNSW indexes. Progress is checkpointed in `work/tags.jsonl`; reruns skip
-completed chunks.
-
-### 6. Run the M4 notebook — emotion model
+### 5. Run NB2 — emotion model
 
 Open [`m4/NB2_Emotion_MARBERT_ONNX.ipynb`](m4/NB2_Emotion_MARBERT_ONNX.ipynb) with a T4 GPU. Follow
 [m4/README.md](m4/README.md) for the data generation → training → ONNX export path. The artifacts
 (`model_int8.onnx`, tokenizer, `thresholds.json`, `labels.json`, `manifest.json`) go to
 `MyDrive/kalima/work/emotion_m4/` and are copied into `backend/emotion_model/` for deployment.
+
+Generation is resumable. If Gemini's daily quota stops the data cell before ~1200 examples, rerun
+that cell after the quota resets before running training/export.
+
+### 6. Run NB3 — tags and embeddings
+
+Open [`NB3_Tagging_and_Embeddings.ipynb`](NB3_Tagging_and_Embeddings.ipynb) with a T4 GPU. It
+tags sermon chunks with constrained emotions/topics/verse references, then embeds verses and chunks
+with bge-m3 and builds HNSW indexes. Progress is checkpointed in `work/tags.jsonl`; reruns skip
+completed chunks. The notebook uses 4 chunks per tagging request and refuses to start embeddings
+until every chunk is tagged. If the tagging cell stops on a Gemini quota, rerun it after reset.
 
 ### 7. Run the backend
 
@@ -313,12 +318,12 @@ cd ..\android
 | Area | Command | Tests |
 |---|---|---|
 | M2 — Bible/local ingestion, chunking, ffmpeg normalization | `pytest test_m2.py -q` | **8** |
-| M3 — constrained tagging, hallucinated-reference dropping, checkpoint resume | `pytest test_m3.py -q` | **3** |
-| M2 + M3 | `pytest test_m2.py test_m3.py -q` | **11** |
-| M4 — crisis routing, thresholds, export/data contract | `pytest m4/test_m4.py -q` | **44** |
+| M3 — constrained tagging, checkpoint resume, Gemini retry/quota handling | `pytest test_m3.py -q` | **13** |
+| M2 + M3 | `pytest test_m2.py test_m3.py -q` | **21** |
+| M4 — crisis routing, thresholds, export/data contract, seed-generator retries | `pytest m4/test_m4.py -q` | **53** |
 | M5 — offline API, graph branches, placeholders, retrieval, sessions | `cd backend && pytest -q` | **60** |
 | M6 — SSE parser, metadata decoding, Room cache/journal, formatting | `cd android && ./gradlew testDebugUnitTest` | **19** |
-| **Total** | | **134** |
+| **Total** | | **153** |
 
 The backend tests are offline: no database, model download, or network is required. M2/M3/M4 and
 backend counts were run on 2026-12-14; the Android figure is the number of JVM `@Test` methods in

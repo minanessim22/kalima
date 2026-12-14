@@ -1,9 +1,18 @@
 """LLM auto-tagging (emotions, topics, linked verses) for sermon chunks.
-Model-agnostic via an OpenAI-compatible endpoint (Gemini default). Handles RPM/TPM limits,
-exponential backoff + jitter, daily-quota stop, and append-only Drive checkpoints (resumable).
-Env: LLM_API_KEY, LLM_BASE_URL, LLM_MODEL, DATABASE_URL, LLM_RPM, LLM_TPM"""
+
+Model-agnostic through an OpenAI-compatible endpoint. With only ``LLM_API_KEY``
+set, it uses Gemini's OpenAI-compatible endpoint and ``gemini-2.5-flash``.
+``LLM_BASE_URL`` / ``LLM_MODEL`` override those defaults. Handles RPM/TPM limits,
+server-directed backoff (``Retry-After`` / Google ``retryDelay``), jitter, a clean
+stop on daily quota, and append-only Drive checkpoints (resumable).
+
+Env: LLM_API_KEY required for real calls; LLM_BASE_URL / LLM_MODEL optional;
+     DATABASE_URL is only needed by fetch_chunks/fetch_verse_ids/apply_to_db.
+"""
 from __future__ import annotations
 import asyncio, collections, json, logging, os, random, re, time
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 from arabic import VerseRef
@@ -15,6 +24,11 @@ EMOTIONS = ["burnout", "grief", "anxiety", "guilt", "loneliness", "anger", "conf
 TOPICS = ["work_stress", "anxiety", "relationships", "burnout", "hope", "repentance", "forgiveness",
           "trust_in_god", "prayer", "suffering", "family", "fear", "patience", "purpose"]
 MAX_VERSES = 8
+DEFAULT_LLM_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
+DEFAULT_LLM_MODEL = "gemini-2.5-flash"
+# A per-minute limit resets quickly; a server asking us to wait longer than this
+# is almost certainly a daily/quota pause. Stop cleanly instead of sleeping in Colab.
+MAX_RETRY_WAIT_SECONDS = 300.0
 
 _BOOKS_LINE = "; ".join(f"{c}={n}" for c, n, _ in BOOKS)
 SYSTEM = f"""You label Arabic (Egyptian dialect) Christian sermon excerpts for a retrieval system.
@@ -30,6 +44,143 @@ with exactly one result per excerpt id given."""
 
 class DailyQuotaExhausted(Exception):
     pass
+
+
+class FatalLLMError(Exception):
+    """Configuration/auth/model errors that retrying cannot fix."""
+
+
+def llm_config(env: dict[str, str] | None = None) -> dict[str, str]:
+    """Resolve the OpenAI-compatible endpoint. Only LLM_API_KEY is mandatory."""
+    source = os.environ if env is None else env
+    base_url = str(source.get("LLM_BASE_URL") or "").strip() or DEFAULT_LLM_BASE_URL
+    model = str(source.get("LLM_MODEL") or "").strip() or DEFAULT_LLM_MODEL
+    return {"base_url": base_url, "model": model}
+
+
+def _walk_json(value):
+    if isinstance(value, dict):
+        yield value
+        for child in value.values():
+            yield from _walk_json(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from _walk_json(child)
+
+
+def _retry_after_header(response) -> float | None:
+    headers = getattr(response, "headers", None)
+    if headers is None:
+        return None
+    value = None
+    try:
+        value = headers.get("retry-after") or headers.get("Retry-After")
+    except Exception:
+        value = None
+    if not value:
+        return None
+    try:
+        return max(0.0, float(value))
+    except (TypeError, ValueError):
+        try:
+            when = parsedate_to_datetime(str(value))
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=timezone.utc)
+            return max(0.0, (when - datetime.now(timezone.utc)).total_seconds())
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+
+def classify_llm_error(exc: BaseException) -> tuple[str, float | None]:
+    """Return (kind, retry_after_seconds) for an OpenAI-compatible API failure.
+
+    Gemini's OpenAI endpoint may return an error object wrapped in a top-level JSON
+    array, and quota failures can include several quotaIds (per-minute and per-day)
+    plus a RetryInfo.retryDelay. We inspect the parsed body when available, not only
+    the exception text. Kinds: daily, rate_limit, transient, fatal.
+    """
+    response = getattr(exc, "response", None)
+    status = getattr(exc, "status_code", None)
+    if status is None and response is not None:
+        status = getattr(response, "status_code", None)
+    try:
+        status = int(status) if status is not None else None
+    except (TypeError, ValueError):
+        status = None
+
+    raw_parts = [str(exc)]
+    payloads: list = []
+    body = getattr(exc, "body", None)
+    if body is not None:
+        payloads.append(body)
+    if response is not None:
+        for attr in ("text",):
+            value = getattr(response, attr, None)
+            if isinstance(value, str) and value.strip():
+                raw_parts.append(value)
+                try:
+                    payloads.append(json.loads(value))
+                except (ValueError, TypeError):
+                    pass
+        json_method = getattr(response, "json", None)
+        if callable(json_method):
+            try:
+                payloads.append(json_method())
+            except Exception:
+                pass
+
+    normalized = []
+    for payload in payloads:
+        if isinstance(payload, str):
+            raw_parts.append(payload)
+            try:
+                payload = json.loads(payload)
+            except (ValueError, TypeError):
+                continue
+        normalized.append(payload)
+
+    quota_ids: list[str] = []
+    retry_candidates: list[float] = []
+    for payload in normalized:
+        for node in _walk_json(payload):
+            quota_id = node.get("quotaId")
+            if isinstance(quota_id, str):
+                quota_ids.append(quota_id.lower())
+            for key in ("retryDelay", "retry_delay"):
+                delay_value = node.get(key)
+                if isinstance(delay_value, str):
+                    match = re.match(r"^\s*([0-9]+(?:\.[0-9]+)?)s\s*$", delay_value)
+                    if match:
+                        retry_candidates.append(float(match.group(1)))
+            # Some Google error payloads use camelCase retryDelay in the message.
+    raw = " ".join(raw_parts)
+    for match in re.finditer(r"retryDelay[\\\"':\s]+([0-9]+(?:\.[0-9]+)?)s", raw):
+        try:
+            retry_candidates.append(float(match.group(1)))
+        except ValueError:
+            pass
+
+    header_wait = _retry_after_header(response)
+    if header_wait is not None:
+        retry_candidates.append(header_wait)
+    retry_after = max(retry_candidates) if retry_candidates else None
+
+    combined = (raw + " " + " ".join(quota_ids)).lower()
+    daily_markers = (
+        "perday", "per day", "per-day", "requests per day", "tokens per day",
+        "input tokens per day", "daily limit", "daily quota", "quota will reset",
+    )
+    if any(marker in combined for marker in daily_markers):
+        return "daily", retry_after
+
+    name = type(exc).__name__.lower()
+    if status == 429 or "ratelimit" in name or "resource_exhausted" in combined:
+        return "rate_limit", retry_after
+    if status == 408 or (status is not None and status >= 500):
+        return "transient", retry_after
+    if status is None and any(token in name for token in ("timeout", "connection", "connect", "network")):
+        return "transient", retry_after
+    return "fatal", retry_after
 
 
 class RateLimiter:
@@ -62,16 +213,12 @@ def estimate_tokens(texts: list[str]) -> int:
 
 
 def _retry_after(exc) -> float | None:
-    try:
-        v = exc.response.headers.get("retry-after")
-        return float(v) if v else None
-    except Exception:
-        return None
+    """Backwards-compatible helper: seconds requested by the server, if any."""
+    return classify_llm_error(exc)[1]
 
 
 async def call_llm(client, model: str, limiter: RateLimiter, user: str, est_tokens: int,
                    max_retries: int = 8) -> str:
-    from openai import APIConnectionError, APIStatusError, APITimeoutError, RateLimitError
     delay = 4.0
     for attempt in range(1, max_retries + 1):
         await limiter.acquire(est_tokens)
@@ -81,20 +228,18 @@ async def call_llm(client, model: str, limiter: RateLimiter, user: str, est_toke
                 response_format={"type": "json_object"},
                 messages=[{"role": "system", "content": SYSTEM}, {"role": "user", "content": user}])
             return r.choices[0].message.content or ""
-        except RateLimitError as e:
-            msg = str(e).lower()
-            if "perday" in msg or "per day" in msg or "daily" in msg:
+        except Exception as e:  # noqa: BLE001 - classify OpenAI-compatible transient errors
+            kind, retry_after = classify_llm_error(e)
+            if kind == "fatal":
+                raise FatalLLMError(f"{type(e).__name__}: {e}") from e
+            if kind == "daily" or (retry_after is not None and retry_after > MAX_RETRY_WAIT_SECONDS):
                 raise DailyQuotaExhausted(str(e)) from e
-            wait = _retry_after(e) or delay
-        except (APIConnectionError, APITimeoutError):
-            wait = delay
-        except APIStatusError as e:
-            if e.status_code < 500:
-                raise
-            wait = delay
-        wait += random.uniform(0, 1.5)
-        log.warning("LLM retry %d/%d in %.1fs", attempt, max_retries, wait)
-        await asyncio.sleep(wait)
+            if attempt >= max_retries:
+                break
+            wait = retry_after if retry_after is not None else delay
+            wait = min(max(0.0, float(wait)), MAX_RETRY_WAIT_SECONDS) + random.uniform(0, 1.5)
+            log.warning("LLM retry %d/%d in %.1fs (%s)", attempt, max_retries, wait, kind)
+            await asyncio.sleep(wait)
         delay = min(delay * 2, 120)
     raise RuntimeError("LLM call failed after retries")
 
@@ -185,6 +330,10 @@ async def tag_all(chunks: list[dict], known_verses: set[str], ckpt: Path, *, cli
             except DailyQuotaExhausted:
                 log.error("Daily quota exhausted — stopping. Re-run tomorrow; checkpoint keeps progress.")
                 stats["daily_quota"] = True; stop.set()
+            except FatalLLMError as e:
+                log.error("LLM call failed permanently — stopping: %s", e)
+                stats["fatal_error"] = str(e)[:300]
+                stop.set()
             except Exception as e:
                 log.error("batch %s failed: %r", sorted(ids), e)
                 stats["failed"] += len(batch)
@@ -218,7 +367,10 @@ def apply_to_db(ckpt: Path, dsn: str) -> int:
 
 
 def make_client():
+    api_key = str(os.environ.get("LLM_API_KEY") or "").strip()
+    if not api_key:
+        raise RuntimeError("LLM_API_KEY is not set; add it to Colab Secrets with Notebook access")
     from openai import AsyncOpenAI
-    return AsyncOpenAI(api_key=os.environ["LLM_API_KEY"], max_retries=0,   # we do our own backoff
-                       base_url=os.environ.get("LLM_BASE_URL",
-                                               "https://generativelanguage.googleapis.com/v1beta/openai/"))
+    cfg = llm_config()
+    return AsyncOpenAI(api_key=api_key, max_retries=0,   # we do our own backoff
+                       base_url=cfg["base_url"])

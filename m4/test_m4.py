@@ -6,9 +6,11 @@ so it can run on the developer machine and in CI before Colab training.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 import sys
+import types
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -270,3 +272,165 @@ def test_seed_generator_parses_fenced_json():
     raw = '```json\n{"items":[{"text":"أنا تعبان","emotions":["burnout"],"needs":["comfort"]}]}\n```'
     assert MS._parse_batch(raw)[0]["text"] == "أنا تعبان"
     assert MS._parse_batch('{"items": []}') == []
+
+
+# --------------------------------------------------------------------------------------
+# Gemini / OpenAI-compatible configuration and retry behaviour (offline)
+# --------------------------------------------------------------------------------------
+def test_seed_llm_config_defaults_and_overrides():
+    assert MS.llm_config({}) == {
+        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
+        "model": "gemini-2.5-flash",
+    }
+    assert MS.llm_config({"LLM_BASE_URL": "  ", "LLM_MODEL": " "}) == MS.llm_config({})
+    assert MS.llm_config({"LLM_BASE_URL": "https://example.test/v1", "LLM_MODEL": "other"}) == {
+        "base_url": "https://example.test/v1", "model": "other",
+    }
+
+
+def test_seed_make_client_uses_gemini_with_only_the_api_key(monkeypatch):
+    captured = {}
+
+    class CapturingClient:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+    monkeypatch.setitem(sys.modules, "openai", types.SimpleNamespace(AsyncOpenAI=CapturingClient))
+    monkeypatch.setenv("LLM_API_KEY", "  test-key-from-colab-secret  ")
+    monkeypatch.delenv("LLM_BASE_URL", raising=False)
+    monkeypatch.delenv("LLM_MODEL", raising=False)
+    MS.make_client()
+    assert captured == {
+        "api_key": "test-key-from-colab-secret",
+        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
+        "max_retries": 0,
+    }
+
+
+def test_seed_make_client_rejects_missing_key_before_sdk_import(monkeypatch):
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+    monkeypatch.setitem(sys.modules, "openai", None)
+    with pytest.raises(RuntimeError, match="LLM_API_KEY"):
+        MS.make_client()
+
+
+class FakeSeedHTTPError(Exception):
+    def __init__(self, message, *, status_code=None, body=None, headers=None):
+        super().__init__(message)
+        self.status_code = status_code
+        self.body = body
+        self.response = types.SimpleNamespace(
+            status_code=status_code,
+            headers=headers or {},
+            text=json.dumps(body, ensure_ascii=False) if body is not None else "",
+        )
+
+
+def _seed_quota_error(retry_delay: str, *, daily: bool) -> FakeSeedHTTPError:
+    body = [{
+        "error": {
+            "code": 429,
+            "message": "You exceeded your current quota, please check your plan and billing details.",
+            "status": "RESOURCE_EXHAUSTED",
+            "details": [
+                {"@type": "type.googleapis.com/google.rpc.QuotaFailure", "violations": [
+                    {"quotaId": "GenerateRequestsPerMinutePerProjectPerModel-FreeTier"},
+                    *([{"quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier"}] if daily else []),
+                ]},
+                {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": retry_delay},
+            ],
+        }
+    }]
+    return FakeSeedHTTPError("Error code: 429 - quota exceeded", status_code=429, body=body)
+
+
+def test_seed_error_classifier_reads_wrapped_array_and_retry_delay():
+    daily = _seed_quota_error("45706s", daily=True)
+    assert MS.classify_llm_error(daily) == ("daily", 45706.0)
+    minute = _seed_quota_error("23s", daily=False)
+    assert MS.classify_llm_error(minute) == ("rate_limit", 23.0)
+    auth = FakeSeedHTTPError("bad key", status_code=401)
+    assert MS.classify_llm_error(auth)[0] == "fatal"
+
+
+class _Resp:
+    def __init__(self, content):
+        class Message:
+            pass
+        message = Message()
+        message.content = content
+        choice = Message()
+        choice.message = message
+        self.choices = [choice]
+
+
+class SeedScriptedClient:
+    def __init__(self, script):
+        self.script = list(script)
+        self.calls = 0
+        self.chat = self
+        self.completions = self
+
+    async def create(self, **kwargs):
+        self.calls += 1
+        item = self.script.pop(0)
+        if isinstance(item, BaseException):
+            raise item
+        return _Resp(item)
+
+
+GOOD_BATCH = json.dumps({"items": [
+    {"text": "أنا مدايق من الشغل ومش عارف أعمل إيه", "emotions": ["anxiety"], "needs": ["guidance"]}
+]}, ensure_ascii=False)
+
+
+def _run_seed_generation(monkeypatch, tmp_path: Path, client, **kwargs):
+    sleeps = []
+
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(MS.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(MS.random, "uniform", lambda a, b: 0.0)
+    out = tmp_path / "generated.jsonl"
+    report = asyncio.run(MS.generate_async(
+        target=1, out=out, rpm=600, batch=1, include_bundled=False, client=client,
+        model="gemini-2.5-flash", **kwargs))
+    return report, out, sleeps
+
+
+def test_seed_generator_retries_per_minute_429_then_appends(monkeypatch, tmp_path: Path):
+    client = SeedScriptedClient([_seed_quota_error("23s", daily=False), GOOD_BATCH])
+    report, out, sleeps = _run_seed_generation(monkeypatch, tmp_path, client)
+    assert client.calls == 2
+    assert report["total"] == 1 and report["requests"] == 2
+    assert report["stopped_reason"] is None
+    assert sleeps and sleeps[0] == 23.0
+    assert len(E.load_jsonl_dataset(out)) == 1
+
+
+def test_seed_generator_stops_on_daily_quota_without_sleeping(monkeypatch, tmp_path: Path):
+    client = SeedScriptedClient([_seed_quota_error("45706s", daily=True), GOOD_BATCH])
+    report, out, sleeps = _run_seed_generation(monkeypatch, tmp_path, client)
+    assert client.calls == 1
+    assert report["total"] == 0 and report["stopped_reason"] == "daily_quota"
+    assert sleeps == [] and not out.exists()
+
+
+def test_seed_generator_stops_on_long_retry_window(monkeypatch, tmp_path: Path):
+    client = SeedScriptedClient([_seed_quota_error("600s", daily=False), GOOD_BATCH])
+    report, _, sleeps = _run_seed_generation(monkeypatch, tmp_path, client)
+    assert client.calls == 1 and report["stopped_reason"] == "quota_window" and sleeps == []
+
+
+def test_seed_generator_stops_on_fatal_auth_error(monkeypatch, tmp_path: Path):
+    client = SeedScriptedClient([FakeSeedHTTPError("bad key", status_code=401), GOOD_BATCH])
+    report, _, sleeps = _run_seed_generation(monkeypatch, tmp_path, client)
+    assert client.calls == 1 and report["stopped_reason"] == "fatal:FakeSeedHTTPError" and sleeps == []
+
+
+def test_seed_generator_survives_malformed_json_batch(monkeypatch, tmp_path: Path):
+    client = SeedScriptedClient(["not json", GOOD_BATCH])
+    report, out, _ = _run_seed_generation(monkeypatch, tmp_path, client)
+    assert client.calls == 2 and report["malformed_batches"] == 1
+    assert report["total"] == 1 and len(E.load_jsonl_dataset(out)) == 1

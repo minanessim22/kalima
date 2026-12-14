@@ -1,8 +1,10 @@
 """Bootstrap weak-supervision training data for the M4 emotion classifier.
 
 Generates short Egyptian-Arabic / MSA user messages, labeled with the M4 taxonomy
-(8 emotions, 4 needs) through any OpenAI-compatible endpoint (Gemini 2.5 Flash by
-default). The run is append-only and resumable: kill it, re-run it, it continues.
+(8 emotions, 4 needs) through any OpenAI-compatible endpoint. With only
+``LLM_API_KEY`` configured, it calls Gemini's OpenAI-compatible endpoint with
+``gemini-2.5-flash``; ``LLM_BASE_URL`` / ``LLM_MODEL`` override those defaults.
+The run is append-only and resumable: kill it, re-run it, it continues.
 
 These labels are WEAK SUPERVISION, not ground truth. Before trusting the trained
 model, hand-label ~100 messages and evaluate with ``train_emotion.py --val-data``.
@@ -10,8 +12,8 @@ model, hand-label ~100 messages and evaluate with ``train_emotion.py --val-data`
 Env
 ---
     LLM_API_KEY   required (Colab secret)
-    LLM_BASE_URL  optional, default Gemini OpenAI-compatible endpoint
-    LLM_MODEL     optional, default gemini-2.5-flash
+    LLM_BASE_URL  optional override; default Gemini OpenAI-compatible endpoint
+    LLM_MODEL     optional override; default gemini-2.5-flash
 
 Output JSONL: {"text": "...", "emotions": [...], "needs": [...]}
 
@@ -28,8 +30,11 @@ import json
 import logging
 import os
 import random
+import re
 import sys
 import time
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -46,6 +51,11 @@ log = logging.getLogger("seed_data")
 DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
 DEFAULT_MODEL = "gemini-2.5-flash"
 BUNDLED_SEED = Path(__file__).with_name("seed_examples.jsonl")
+# A per-minute limit resets quickly; a server asking us to wait longer than this
+# is almost certainly a daily/quota pause. Stop cleanly and keep the checkpoint.
+# Error classification mirrors tagging.classify_llm_error: m4 runs standalone from
+# Drive (with m2/) while tagging runs from m3/, so each module keeps its own copy.
+MAX_RETRY_WAIT_SECONDS = 300.0
 
 SITUATIONS: tuple[str, ...] = (
     "ضغط الشغل والمدير",
@@ -98,12 +108,147 @@ class DailyQuotaExhausted(Exception):
     pass
 
 
-def make_client():
-    from openai import AsyncOpenAI
+def llm_config(env: dict[str, str] | None = None) -> dict[str, str]:
+    """Resolve the OpenAI-compatible endpoint. Only LLM_API_KEY is mandatory."""
+    source = os.environ if env is None else env
+    base_url = str(source.get("LLM_BASE_URL") or "").strip() or DEFAULT_BASE_URL
+    model = str(source.get("LLM_MODEL") or "").strip() or DEFAULT_MODEL
+    return {"base_url": base_url, "model": model}
 
+
+def _walk_json(value):
+    if isinstance(value, dict):
+        yield value
+        for child in value.values():
+            yield from _walk_json(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from _walk_json(child)
+
+
+def _retry_after_header(response) -> float | None:
+    headers = getattr(response, "headers", None)
+    if headers is None:
+        return None
+    value = None
+    try:
+        value = headers.get("retry-after") or headers.get("Retry-After")
+    except Exception:
+        value = None
+    if not value:
+        return None
+    try:
+        return max(0.0, float(value))
+    except (TypeError, ValueError):
+        try:
+            when = parsedate_to_datetime(str(value))
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=timezone.utc)
+            return max(0.0, (when - datetime.now(timezone.utc)).total_seconds())
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+
+def classify_llm_error(exc: BaseException) -> tuple[str, float | None]:
+    """Return (kind, retry_after_seconds) for an OpenAI-compatible API failure.
+
+    Gemini's OpenAI endpoint may wrap its error object in a top-level JSON array,
+    and quota errors can contain both per-minute and per-day quotaIds plus a
+    RetryInfo.retryDelay. Inspect the parsed body, not only str(exception).
+    Kinds: daily, rate_limit, transient, fatal.
+    """
+    response = getattr(exc, "response", None)
+    status = getattr(exc, "status_code", None)
+    if status is None and response is not None:
+        status = getattr(response, "status_code", None)
+    try:
+        status = int(status) if status is not None else None
+    except (TypeError, ValueError):
+        status = None
+
+    raw_parts = [str(exc)]
+    payloads: list = []
+    body = getattr(exc, "body", None)
+    if body is not None:
+        payloads.append(body)
+    if response is not None:
+        text = getattr(response, "text", None)
+        if isinstance(text, str) and text.strip():
+            raw_parts.append(text)
+            try:
+                payloads.append(json.loads(text))
+            except (ValueError, TypeError):
+                pass
+        json_method = getattr(response, "json", None)
+        if callable(json_method):
+            try:
+                payloads.append(json_method())
+            except Exception:
+                pass
+
+    normalized = []
+    for payload in payloads:
+        if isinstance(payload, str):
+            raw_parts.append(payload)
+            try:
+                payload = json.loads(payload)
+            except (ValueError, TypeError):
+                continue
+        normalized.append(payload)
+
+    quota_ids: list[str] = []
+    retry_candidates: list[float] = []
+    for payload in normalized:
+        for node in _walk_json(payload):
+            quota_id = node.get("quotaId")
+            if isinstance(quota_id, str):
+                quota_ids.append(quota_id.lower())
+            for key in ("retryDelay", "retry_delay"):
+                delay_value = node.get(key)
+                if isinstance(delay_value, str):
+                    match = re.match(r"^\s*([0-9]+(?:\.[0-9]+)?)s\s*$", delay_value)
+                    if match:
+                        retry_candidates.append(float(match.group(1)))
+
+    raw = " ".join(raw_parts)
+    for match in re.finditer(r"retryDelay[\\\"':\s]+([0-9]+(?:\.[0-9]+)?)s", raw):
+        try:
+            retry_candidates.append(float(match.group(1)))
+        except ValueError:
+            pass
+
+    header_wait = _retry_after_header(response)
+    if header_wait is not None:
+        retry_candidates.append(header_wait)
+    retry_after = max(retry_candidates) if retry_candidates else None
+
+    combined = (raw + " " + " ".join(quota_ids)).lower()
+    daily_markers = (
+        "perday", "per day", "per-day", "requests per day", "tokens per day",
+        "input tokens per day", "daily limit", "daily quota", "quota will reset",
+    )
+    if any(marker in combined for marker in daily_markers):
+        return "daily", retry_after
+
+    name = type(exc).__name__.lower()
+    if status == 429 or "ratelimit" in name or "resource_exhausted" in combined:
+        return "rate_limit", retry_after
+    if status == 408 or (status is not None and status >= 500):
+        return "transient", retry_after
+    if status is None and any(token in name for token in ("timeout", "connection", "connect", "network")):
+        return "transient", retry_after
+    return "fatal", retry_after
+
+
+def make_client():
+    api_key = str(os.environ.get("LLM_API_KEY") or "").strip()
+    if not api_key:
+        raise RuntimeError("LLM_API_KEY is not set; add it to Colab Secrets with Notebook access")
+    from openai import AsyncOpenAI
+    cfg = llm_config()
     return AsyncOpenAI(
-        api_key=os.environ["LLM_API_KEY"],
-        base_url=os.environ.get("LLM_BASE_URL", DEFAULT_BASE_URL),
+        api_key=api_key,
+        base_url=cfg["base_url"],
         max_retries=0,
     )
 
@@ -260,7 +405,8 @@ async def generate_async(target: int, out: Path, *, rpm: float = 8.0, batch: int
         raise ValueError("target must be positive")
     if batch <= 0:
         raise ValueError("batch must be positive")
-    model = model or os.environ.get("LLM_MODEL", DEFAULT_MODEL)
+    cfg = llm_config()
+    model = model or cfg["model"]
     records, seen, unreadable = _read_existing(out)
     if unreadable:
         _rewrite(out, records)
@@ -274,6 +420,8 @@ async def generate_async(target: int, out: Path, *, rpm: float = 8.0, batch: int
     total_dropped: list[str] = []
     requests_made = 0
     consecutive_failures = 0
+    malformed_batches = 0
+    stopped_reason: str | None = None
     delay = 60.0 / max(1.0, rpm)
 
     while len(records) < target and requests_made < max_requests:
@@ -282,29 +430,50 @@ async def generate_async(target: int, out: Path, *, rpm: float = 8.0, batch: int
         requests_made += 1
         try:
             raw = await _call(client, model, _SYSTEM, _user_prompt(need, situations, seed + requests_made))
-            items = _parse_batch(raw)
-            kept, dropped = validate_items(items, seen)
-            total_dropped.extend(dropped)
-            if kept:
-                _append(out, kept)
-                records.extend(kept)
-            consecutive_failures = 0
-            log.info("request %d: +%d kept (+%d dropped) -> %d/%d",
-                     requests_made, len(kept), len(dropped), len(records), target)
         except Exception as e:  # noqa: BLE001 - we must classify API failures into quota vs transient
-            message = str(e).lower()
-            if "perday" in message or "per day" in message or "daily" in message:
-                log.error("daily quota exhausted after %d records; re-run tomorrow", len(records))
+            kind, retry_after = classify_llm_error(e)
+            if kind == "daily":
+                log.error("daily quota exhausted after %d records; re-run when it resets", len(records))
+                stopped_reason = "daily_quota"
+                break
+            if kind == "fatal":
+                log.error("LLM request failed permanently (%s: %s)", type(e).__name__, str(e)[:300])
+                stopped_reason = f"fatal:{type(e).__name__}"
+                break
+            if retry_after is not None and retry_after > MAX_RETRY_WAIT_SECONDS:
+                log.error("quota/rate-limit window is %.0fs (> %.0fs); stopping at %d records",
+                          retry_after, MAX_RETRY_WAIT_SECONDS, len(records))
+                stopped_reason = "quota_window"
                 break
             consecutive_failures += 1
-            wait = min(60.0, 4.0 * 2 ** consecutive_failures) + random.uniform(0, 1.5)
-            log.warning("request %d failed (%r); retrying in %.1fs", requests_made, e, wait)
             if consecutive_failures >= 5:
                 log.error("5 consecutive failures; stopping")
+                stopped_reason = "transient_failures"
                 break
+            wait = retry_after if retry_after is not None else min(60.0, 4.0 * 2 ** (consecutive_failures - 1))
+            wait = min(max(0.0, float(wait)), MAX_RETRY_WAIT_SECONDS) + random.uniform(0, 1.5)
+            log.warning("request %d failed (%s: %s); retrying in %.1fs",
+                        requests_made, type(e).__name__, str(e)[:160], wait)
             await asyncio.sleep(wait)
             continue
 
+        consecutive_failures = 0
+        try:
+            items = _parse_batch(raw)
+            kept, dropped = validate_items(items, seen)
+        except (json.JSONDecodeError, ValueError, TypeError) as e:
+            malformed_batches += 1
+            log.warning("request %d returned unusable JSON (%s); continuing", requests_made, e)
+            elapsed = time.monotonic() - started
+            await asyncio.sleep(max(0.0, delay - elapsed) + random.uniform(0, 0.5))
+            continue
+
+        total_dropped.extend(dropped)
+        if kept:
+            _append(out, kept)
+            records.extend(kept)
+        log.info("request %d: +%d kept (+%d dropped) -> %d/%d",
+                 requests_made, len(kept), len(dropped), len(records), target)
         elapsed = time.monotonic() - started
         await asyncio.sleep(max(0.0, delay - elapsed) + random.uniform(0, 0.5))
 
@@ -314,6 +483,10 @@ async def generate_async(target: int, out: Path, *, rpm: float = 8.0, batch: int
         "total": len(records),
         "target": target,
         "requests": requests_made,
+        "model": model,
+        "base_url": cfg["base_url"],
+        "malformed_batches": malformed_batches,
+        "stopped_reason": stopped_reason,
         "dropped_this_run": len(total_dropped),
         "drops_examples": total_dropped[:10],
         "counts": counts,

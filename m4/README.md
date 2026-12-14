@@ -28,8 +28,8 @@ crisis guardrail. Nothing in M1–M3 produces them, and a keyword list is not pr
   examples in `seed_examples.jsonl` are always included.
 * ONNX export with fp32 parity check, dynamic INT8 quantization, INT8 drift report, and CPU latency
   benchmark written to `manifest.json`.
-* 44 offline unit tests (`test_m4.py`) — crisis routing, threshold math, data contract, seed-generator
-  validation and crash-safe resume, classifier bootstrap errors. No model or network needed.
+* 53 offline unit tests (`test_m4.py`) — crisis routing, threshold math, data contract, seed-generator
+  validation/retries/resume, Gemini config, classifier bootstrap errors. No model or network needed.
 
 ## File map
 
@@ -47,16 +47,22 @@ crisis guardrail. Nothing in M1–M3 produces them, and a keyword list is not pr
 
 1. Put this folder at `MyDrive/kalima/m4` (keep the existing `m2/` folder — `arabic.py` is imported from it).
 2. Open `NB2_Emotion_MARBERT_ONNX.ipynb` with **Open with → Google Colab**, set **T4 GPU**.
-3. Colab → key icon → add `LLM_API_KEY` (Gemini) with **Notebook access** on. Not needed if you only
-   smoke-test with the bundled seed.
+3. Colab → key icon → add only `LLM_API_KEY` (Gemini) with **Notebook access** on. The setup cell
+   explicitly sets `LLM_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/` and
+   `LLM_MODEL=gemini-2.5-flash`; neither needs to be a secret. Not needed if you only smoke-test
+   with the bundled seed.
 4. Run cells top to bottom:
    * **Setup** mounts Drive and puts `m2` + `m4` on `sys.path`.
-   * **Data** generates ~1200 examples (resumable; ~6 min at 8 RPM).
-   * **Train + export** — keep the cell alive; ~10–15 min on a T4. Artifacts go to
+   * **Data** generates ~1200 examples (resumable; roughly 48 requests at 8 RPM). Per-minute 429s
+     are retried with server-directed backoff. If the daily quota stops generation early, rerun
+     the data cell after the reset and confirm the count is near 1200 before training.
+   * **Train + export** — keep the cell alive; ~10–25 min on a T4. Artifacts go to
      `MyDrive/kalima/work/emotion_m4/`, the 650 MB fp32 checkpoints stay on `/content`.
    * **Runtime smoke test** loads the INT8 model and asserts the crisis routing.
 5. Optional: hand-label ~100 messages as `work/holdout.jsonl`, then add
    `val_data=WORK / 'holdout.jsonl'` to `TrainConfig` and re-run training for an honest score.
+6. Next run [NB3](../NB3_Tagging_and_Embeddings.ipynb) with `tagging.py` + `embed_index.py` in
+   `MyDrive/kalima/m3/`; NB3 uses `m2/` for the shared `arabic.py` and `books.py`.
 
 ### Local check (no GPU, no model)
 
