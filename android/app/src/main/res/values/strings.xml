@@ -53,15 +53,16 @@
     <string name="crisis_body_fallback">أنت مش لوحدك. اتكلم حالًا مع أب اعترافك أو كاهن الكنيسة، ولو الخطر قريب منك اطلب مساعدة متخصص صحة نفسية.</string>
 
     <string name="bible_title">الكتاب المقدس</string>
-    <string name="bible_search_hint">اكتب المرجع: MAT-11-28</string>
+    <string name="bible_search_hint">مثال: مزمور 23 أو يوحنا 3:16</string>
+    <string name="bible_quick_title">اختيارات سريعة</string>
     <string name="bible_search_action">بحث</string>
     <string name="bible_recent">آيات زرتها مؤخرًا</string>
     <string name="bible_offline">نسخة محفوظة على الجهاز</string>
     <string name="bible_refresh">تحديث</string>
     <string name="bible_empty_title">ابحث عن آية</string>
-    <string name="bible_empty_body">اكتب مرجع زي MAT-11-28 أو افتح آية من المحادثة أو من الدفتر.</string>
+    <string name="bible_empty_body">اكتب مرجع زي «مزمور 23» أو «يوحنا 3:16» أو افتح آية من المحادثة أو من الدفتر.</string>
     <string name="bible_not_found">الآية مش موجودة في قاعدة البيانات.</string>
-    <string name="bible_invalid_ref">صيغة المرجع غلط. المثال الصحيح: MAT-11-28</string>
+    <string name="bible_invalid_ref">صيغة المرجع مش مفهومة. جرّب مثلًا: مزمور 23:4 أو يوحنا 3:16</string>
     <string name="bible_error">حصلت مشكلة في تحميل الآية. جرّب تاني.</string>
     <string name="bible_commentaries_title">شروح الآباء</string>
     <string name="bible_no_commentaries">مفيش شروح متاحة للآية دي.</string>

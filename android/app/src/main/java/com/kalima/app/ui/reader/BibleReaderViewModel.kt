@@ -7,7 +7,7 @@ import com.kalima.app.data.network.dto.CommentaryDto
 import com.kalima.app.data.network.dto.VerseDto
 import com.kalima.app.data.repository.BibleRepository
 import com.kalima.app.data.repository.JournalRepository
-import com.kalima.app.domain.normalizeVerseReference
+import com.kalima.app.domain.ArabicVerseParser
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -49,12 +49,18 @@ class BibleReaderViewModel(
     }
 
     fun submitQuery() {
-        val normalized = normalizeVerseReference(_state.value.query)
-        if (normalized == null) {
+        val parsed = ArabicVerseParser.parse(_state.value.query)
+        if (parsed == null) {
             _state.update { it.copy(inputError = true) }
             return
         }
-        load(normalized)
+        load(parsed.verseId)
+    }
+
+    /** Quick-picker chip: put the friendly Arabic reference in the field and load it. */
+    fun submitReference(reference: String) {
+        _state.update { it.copy(query = reference, inputError = false) }
+        submitQuery()
     }
 
     fun load(verseId: String, forceRefresh: Boolean = false) {
@@ -117,4 +123,3 @@ class BibleReaderViewModel(
         const val SAVE_ERROR = "مش قادر أحفظ دلوقتي. جرّب تاني."
     }
 }
-

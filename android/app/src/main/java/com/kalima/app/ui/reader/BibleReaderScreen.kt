@@ -1,5 +1,6 @@
 package com.kalima.app.ui.reader
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,16 +11,19 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -33,6 +37,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -55,9 +60,11 @@ import com.kalima.app.R
 import com.kalima.app.data.local.CachedVerseEntity
 import com.kalima.app.data.network.dto.CommentaryDto
 import com.kalima.app.data.network.dto.VerseDto
+import com.kalima.app.domain.ArabicVerseParser
 import com.kalima.app.domain.verseReference
 import com.kalima.app.ui.components.CommentaryRow
 import com.kalima.app.ui.components.KalimaTopBar
+import com.kalima.app.ui.theme.KalimaDesign
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -95,12 +102,6 @@ fun BibleReaderScreen(
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 singleLine = true,
                 placeholder = { Text(stringResource(R.string.bible_search_hint)) },
-                leadingIcon = {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_search),
-                        contentDescription = null,
-                    )
-                },
                 trailingIcon = {
                     IconButton(onClick = viewModel::submitQuery) {
                         Icon(
@@ -118,6 +119,11 @@ fun BibleReaderScreen(
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { viewModel.submitQuery() }),
             )
+            QuickReferencePicker(
+                onPick = viewModel::submitReference,
+                modifier = Modifier.padding(horizontal = 16.dp),
+            )
+            Spacer(Modifier.height(6.dp))
 
             if (state.isLoading) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
@@ -151,6 +157,41 @@ fun BibleReaderScreen(
                     error = state.error,
                     onOpen = { verseId -> viewModel.load(verseId) },
                 )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun QuickReferencePicker(onPick: (String) -> Unit, modifier: Modifier = Modifier) {
+    val ref = KalimaDesign.tokens.reference
+    Column(modifier = modifier.fillMaxWidth()) {
+        Text(
+            text = stringResource(R.string.bible_quick_title),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(4.dp))
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(ArabicVerseParser.quickPicks) { hint ->
+                Surface(
+                    onClick = { onPick(hint) },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(100.dp),
+                    color = ref.pillSurface,
+                    contentColor = ref.pillContent,
+                    border = BorderStroke(1.dp, ref.pillBorder),
+                    tonalElevation = 0.dp,
+                    shadowElevation = 0.dp,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(text = hint, style = MaterialTheme.typography.labelLarge)
+                    }
+                }
             }
         }
     }
