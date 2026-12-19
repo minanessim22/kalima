@@ -59,6 +59,8 @@ emotion_model/
 # Generated sermon/dataset artifacts stay on Drive:
 generated.jsonl
 data/generated/
+# Local ingestion caches/checkpoints (captions, tags, commentary checkpoint):
+work/
 
 # --- Android build outputs & local IDE state ---------------------------------
 android/.gradle/

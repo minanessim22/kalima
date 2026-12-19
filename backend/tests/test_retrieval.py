@@ -281,7 +281,8 @@ def test_sermon_list_sql_uses_valid_and_clauses(monkeypatch):
     repo.list_sermons(10, emotion="burnout", topic="hope")
 
     assert captured["sql"].count("and exists") == 2
-    assert "where s.audio_url <> ''" in captured["sql"]
+    assert "audio_url <> ''" not in captured["sql"]
+    assert "coalesce(s.source_url" in captured["sql"] and "coalesce(s.youtube_id" in captured["sql"]
     assert captured["params"] == ["burnout", "hope", 10]
 
 

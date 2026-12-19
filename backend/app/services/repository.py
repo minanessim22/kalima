@@ -14,6 +14,14 @@ from app.config import Settings
 
 log = logging.getLogger("app.repository")
 
+# A sermon is playable when it has R2 audio OR a YouTube fallback (source_url / youtube_id).
+# NULL audio_url must not hide YouTube-only sermons: NULL <> '' is UNKNOWN in SQL.
+_PLAYABLE_SERMON_SQL = (
+    "(nullif(btrim(coalesce(s.audio_url, '')), '') is not null "
+    "or nullif(btrim(coalesce(s.source_url, '')), '') is not null "
+    "or nullif(btrim(coalesce(s.youtube_id, '')), '') is not null)"
+)
+
 
 class RepositoryError(RuntimeError):
     """Raised when the database cannot serve a query."""
@@ -53,7 +61,8 @@ select k.id as chunk_id, k.sermon_id, k.start_sec::float8 as start_sec,
 from sermon_chunks k
 join sermons s on s.id = k.sermon_id
 left join speakers sp on sp.id = s.speaker_id
-where k.embedding is not null and s.audio_url <> ''
+where k.embedding is not null
+  and """ + _PLAYABLE_SERMON_SQL + """
   {emotion_filter}
 order by k.embedding <=> %s::halfvec
 limit %s
@@ -67,7 +76,8 @@ select k.id as chunk_id, k.sermon_id, k.start_sec::float8 as start_sec,
 from sermon_chunks k
 join sermons s on s.id = k.sermon_id
 left join speakers sp on sp.id = s.speaker_id
-where k.fts @@ websearch_to_tsquery('simple', %s) and s.audio_url <> ''
+where k.fts @@ websearch_to_tsquery('simple', %s)
+  and """ + _PLAYABLE_SERMON_SQL + """
   {emotion_filter}
 order by score desc
 limit %s
@@ -93,7 +103,7 @@ _SERMON_LIST_SQL = """
 select s.id, s.title, sp.name_ar as speaker, s.audio_url, s.duration_sec, s.source_url, s.youtube_id
 from sermons s
 left join speakers sp on sp.id = s.speaker_id
-where s.audio_url <> ''
+where """ + _PLAYABLE_SERMON_SQL + """
   {filters}
 order by s.id desc
 limit %s
