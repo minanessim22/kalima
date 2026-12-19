@@ -26,6 +26,8 @@ def test_format_sermon_inline_has_timestamp_speaker_title():
     assert "12:34" in inline
     assert "أبونا بولس جورج" in inline
     assert "العظة على الجبل" in inline
+    assert inline.startswith("عظة ")
+    assert "من عظة" not in inline
 
 
 def test_streaming_resolves_placeholder_split_at_every_position():
@@ -68,3 +70,11 @@ def test_resolve_text_mixed_known_and_unknown():
     assert "12:34" in output
     assert "XXX" not in output
     assert dropped == ["VERSE:XXX-1-1"]
+
+
+def test_placeholder_stream_records_cited_ids():
+    stream = PlaceholderStream(_resolver())
+    stream.feed("اقرأ [[VERSE:MAT-11-28]] واسمع [[SERMON:7]]")
+    stream.flush()
+    assert stream.cited_verse_ids == {"MAT-11-28"}
+    assert stream.cited_sermon_ids == {"7"}

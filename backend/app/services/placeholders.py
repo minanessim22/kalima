@@ -25,7 +25,9 @@ def format_verse_inline(verse: VerseOut) -> str:
 def format_sermon_inline(sermon: SermonOut) -> str:
     minutes, seconds = divmod(max(0, int(sermon.start_sec)), 60)
     speaker = sermon.speaker or "عظة"
-    return f"من عظة «{sermon.title}» — {speaker}، عند {minutes}:{seconds:02d}"
+    # Noun phrase only. The model adds its own preposition (e.g. «في [[SERMON:id]]»),
+    # so never prepend «من»/«لـ» here — that produced «في من عظة» in the past.
+    return f"عظة «{sermon.title}» — {speaker}، عند {minutes}:{seconds:02d}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,6 +68,8 @@ class PlaceholderStream:
         self._max_pending = max_pending
         self._buffer = ""
         self.dropped: list[str] = []
+        self.cited_verse_ids: set[str] = set()
+        self.cited_sermon_ids: set[str] = set()
         self.emitted_chars = 0
 
     def feed(self, delta: str) -> str:
@@ -92,6 +96,10 @@ class PlaceholderStream:
                     self.dropped.append(f"{match.group(1)}:{match.group(2)}")
                 else:
                     parts.append(resolved)
+                    if match.group(1) == "VERSE":
+                        self.cited_verse_ids.add(match.group(2).strip().upper())
+                    else:
+                        self.cited_sermon_ids.add(match.group(2).strip())
                 self._buffer = self._buffer[match.end():]
                 continue
 

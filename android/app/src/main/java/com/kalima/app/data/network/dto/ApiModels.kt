@@ -47,6 +47,7 @@ data class VerseDto(
     @SerialName("verse_num") val verseNum: Int = 0,
     @SerialName("text_diacritized") val textDiacritized: String = "",
     val score: Double? = null,
+    val cited: Boolean = false,
     val commentaries: List<CommentaryDto> = emptyList(),
 )
 
@@ -63,6 +64,7 @@ data class SermonDto(
     @SerialName("emotion_tags") val emotionTags: List<String> = emptyList(),
     @SerialName("topic_tags") val topicTags: List<String> = emptyList(),
     val score: Double? = null,
+    val cited: Boolean = false,
 )
 
 @Serializable
@@ -111,4 +113,3 @@ data class MetadataPayload(
     val safety: SafetyDto = SafetyDto(),
     val meta: MetaDto = MetaDto(),
 )
-

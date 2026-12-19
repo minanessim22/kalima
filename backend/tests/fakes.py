@@ -152,8 +152,8 @@ class FakeRetriever:
         self.calls: list[dict[str, Any]] = []
         self.error: Exception | None = None
 
-    async def retrieve(self, *, query_text: str, emotions=()) -> RetrievalResult:
-        self.calls.append({"query": query_text, "emotions": list(emotions)})
+    async def retrieve(self, *, query_text: str, emotions=(), needs=()) -> RetrievalResult:
+        self.calls.append({"query": query_text, "emotions": list(emotions), "needs": list(needs)})
         if self.error is not None:
             raise self.error
         return self.result

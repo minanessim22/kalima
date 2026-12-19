@@ -48,9 +48,11 @@ class FakeEmbedder:
     def __init__(self, vector=_DEFAULT):
         self.vector = tuple([0.1] * 1024) if vector is FakeEmbedder._DEFAULT else vector
         self.calls = 0
+        self.texts: list[str] = []
 
     async def encode(self, text: str) -> tuple[float, ...] | None:
         self.calls += 1
+        self.texts.append(text)
         return self.vector
 
 
@@ -145,6 +147,18 @@ def test_embedding_failure_degrades_to_fts_only():
     assert result.degraded is True
     assert not any(call[0] == "verses_vector" for call in repo.calls)
     assert [verse.id for verse in result.verses] == ["MAT-11-28"]
+
+
+def test_query_expansion_uses_classical_themes_for_embedding():
+    settings = make_settings(top_verses=2)
+    repo = FakeRepo(vector_rows=[_verse_row("MAT-11-28")], fts_rows=[_verse_row("MAT-11-28")])
+    embedder = FakeEmbedder()
+    service = RetrievalService(repo, embedder, NoopReranker(), settings)
+    asyncio.run(service.retrieve(query_text="غلطت كتير ومش هيسامحني",
+                                 emotions=["guilt"], needs=["comfort"]))
+    assert embedder.texts == [
+        "رحمة الله وغفرانه للتائب محبة الله وقبول الخاطئ، تعزية الله وحنانه للقلب المجروح",
+    ]
 
 
 def test_remote_embedding_timeout_degrades_to_fts_only():

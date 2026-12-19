@@ -58,6 +58,9 @@ class Services:
             await self.embedder.aclose()
         finally:
             self.repository.close()
+            reranker_close = getattr(self.reranker, "aclose", None)
+            if reranker_close is not None:
+                await reranker_close()
 
     def features(self) -> dict[str, FeatureOut]:
         emotion = self.emotions.status()
@@ -76,7 +79,7 @@ class Services:
             "embeddings": FeatureOut(name="embeddings", status=embedder_status, detail=embedder),
             "reranker": FeatureOut(
                 name="reranker",
-                status="ok" if reranker.get("enabled") else "disabled",
+                status="ok" if reranker.get("state") == "ok" else "disabled",
                 detail=reranker,
             ),
             "llm": FeatureOut(

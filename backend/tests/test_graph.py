@@ -10,8 +10,11 @@ from tests.fakes import (
     VERSE_TEXT,
     FakeLLM,
     collect_events,
+    make_retrieval,
     make_services,
+    make_sermon,
     make_state,
+    make_verse,
     metadata_of,
     run_events,
     text_of,
@@ -61,7 +64,7 @@ def test_broad_message_probes_without_retrieving():
     assert "إيه اللي تعبك" in text_of(events)
 
 
-def test_crisis_flow_skips_retrieval_and_appends_addendum():
+def test_crisis_flow_skips_retrieval_and_keeps_addendum_in_card_only():
     services = make_services(emotion_state=make_state(crisis="critical"))
     events = run_events(services, "مش عايز أعيش")
 
@@ -71,7 +74,9 @@ def test_crisis_flow_skips_retrieval_and_appends_addendum():
     assert services.retriever.calls == []
     assert metadata["safety"]["addendum_applied"] is True
     assert metadata["safety"]["addendum"] == CRISIS_ADDENDUM
-    assert text_of(events).endswith(CRISIS_ADDENDUM)
+    # The deterministic warning is no longer streamed inside the regular bubble;
+    # Android renders it once in the red crisis card from `safety.addendum`.
+    assert CRISIS_ADDENDUM not in text_of(events)
     assert metadata["state"]["crisis"]["level"] == "critical"
 
 
@@ -152,3 +157,35 @@ def test_metadata_contains_safety_copy_only_when_needed():
     metadata = metadata_of(events)
     assert metadata["safety"]["addendum"] is None
     assert metadata["safety"]["addendum_applied"] is False
+
+
+def test_off_topic_short_circuits_retrieval():
+    llm = FakeLLM(deltas=["أنا هنا عشان أسندك في مشاعرك، مش متخصص في الكود. احكيلي اللي على قلبك."])
+    services = make_services(llm=llm)
+    events = run_events(services, "اكتبلي كود بايثون")
+
+    metadata = metadata_of(events)
+    assert metadata["decision"] == "offtopic"
+    assert metadata["verses"] == [] and metadata["sermons"] == []
+    assert services.retriever.calls == []
+    assert "[[" not in text_of(events)
+    assert "كود" in text_of(events)
+
+
+def test_cited_references_are_reordered_first():
+    verses = [
+        make_verse("MAT-11-28"),
+        make_verse("PSA-23-1", book_name="المزامير", chapter=23, verse_num=1, text="الرب راعي فلا يعوزني شيء"),
+        make_verse("JHN-3-16", book_name="يوحنا", chapter=3, verse_num=16, text="هكذا أحب الله العالم"),
+    ]
+    retrieval = make_retrieval(verses=verses, sermons=[make_sermon()])
+    llm = FakeLLM(deltas=["أنت مش لوحدك. ", "[[VERSE:PSA-23-1]]", " خد نفس."])
+    services = make_services(retrieval=retrieval, llm=llm)
+    events = run_events(services, "أنا خايف")
+
+    metadata = metadata_of(events)
+    assert metadata["decision"] == "retrieve"
+    ids = [verse["id"] for verse in metadata["verses"]]
+    assert ids[0] == "PSA-23-1"
+    assert metadata["verses"][0]["cited"] is True
+    assert {verse["id"] for verse in metadata["verses"] if verse["cited"]} == {"PSA-23-1"}

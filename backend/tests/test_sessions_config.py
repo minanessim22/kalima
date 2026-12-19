@@ -88,6 +88,18 @@ def test_lightweight_jina_embedding_defaults():
     assert settings.hf_token_value is None
 
 
+def test_remote_jina_reranker_defaults():
+    settings = Settings(_env_file=None)
+    assert settings.rerank_enabled is True
+    assert settings.rerank_model == "jina-reranker-v2-base-multilingual"
+    assert settings.rerank_url == "https://api.jina.ai/v1/rerank"
+    assert settings.rerank_top_k == 20
+    public = settings.public_dict()
+    assert public["rerank_enabled"] is True
+    assert public["rerank_model"] == "jina-reranker-v2-base-multilingual"
+    assert public["rerank_url"] == "https://api.jina.ai/v1/rerank"
+
+
 def test_rate_limiter_sliding_window():
     limiter = RateLimiter(2)
 

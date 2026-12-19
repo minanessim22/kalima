@@ -63,11 +63,12 @@ flowchart LR
 
 1. Android sends `POST /api/v1/chat/stream` and receives Server-Sent Events.
 2. `ClassifyState` runs the M4 emotion/needs classifier (ONNX INT8) or its deterministic fallback.
-3. `ProbeOrRetrieve` chooses one of three branches:
+3. `ProbeOrRetrieve` chooses one of four branches:
+   - **offtopic** — clearly technical/sports/trivia asks get a warm scope clarification with zero retrieval and zero diagnosis;
    - **probe** — broad input gets one warm clarifying question and no retrieval;
    - **crisis** — the safety path with no retrieval and no LLM-generated safety copy;
-   - **retrieve** — hybrid vector + FTS search (RRF), deterministic commentary join, and timestamped sermon chunks.
-4. `StreamPastoralResponse` streams text deltas, replaces placeholders with verbatim DB rows, appends the fixed crisis addendum when needed, and emits a final `metadata` event with structured verse, commentary, sermon, and safety cards.
+   - **retrieve** — Classical Arabic query expansion, hybrid vector + FTS search, Jina rerank, deterministic commentary join, and timestamped sermon chunks.
+4. `StreamPastoralResponse` streams text deltas, replaces placeholders with verbatim DB rows, emits the fixed crisis addendum only in the structured `safety` card (never duplicated in the bubble), reorders cited references first, and emits a final `metadata` event.
 
 **Stack**
 
@@ -324,9 +325,9 @@ cd ..\android
 | M3 — tagging, Jina batch embeddings, RPM/TPM pacing, retries, checkpoint resume | `pytest test_m3.py -q` | **28** |
 | M2 + M3 | `pytest test_m2.py test_m3.py -q` | **36** |
 | M4 — crisis routing, thresholds, export/data contract, seed-generator retries | `pytest m4/test_m4.py -q` | **53** |
-| M5 — offline API, Jina embedder + FTS fallback, emotion provisioning, graph branches, retrieval, sessions | `cd backend && pytest -q` | **83** |
-| M6 — SSE parser, metadata decoding, Room cache/journal, formatting | `cd android && ./gradlew testDebugUnitTest` | **19** |
-| **Total** | | **191** |
+| M5 — offline API, Jina embedder + FTS fallback, Jina reranker, off-topic guard, Classical query expansion, cited-first references, crisis dedup, emotion provisioning, retrieval, sessions | `cd backend && pytest -q` | **101** |
+| M6 — SSE parser, metadata decoding, Room cache/journal, formatting, reference ordering | `cd android && ./gradlew testDebugUnitTest` | **24** |
+| **Total** | | **214** |
 
 The backend tests are offline: no database, model download, or network is required. M2/M3/M4 and
 backend counts were run on 2026-12-14; the Android figure is the number of JVM `@Test` methods in
@@ -371,7 +372,7 @@ the repository, which the CI workflow runs on JDK 17.
 - Move sessions to Redis/Postgres and add deployment-grade observability.
 - Signed Android release, device/emulator E2E, and chapter-level reader endpoints.
 - Expand the Church Fathers corpus with reviewed, licensed sources; add pagination and offline audio.
-- Evaluate recall quality of Jina embeddings + FTS fusion and consider a remote reranker if needed.
+- Evaluate recall quality of Jina embeddings + FTS fusion + the remote Jina reranker on a held-out golden set.
 
 ## License and privacy
 

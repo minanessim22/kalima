@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from app.config import Settings
 from app.models import CommentaryOut, SermonOut, VerseOut
 from app.services.embedder import Embedder, vector_literal
+from app.services.query_expansion import build_classical_query
 from app.services.repository import Repository
 from app.services.reranker import Reranker
 
@@ -140,16 +141,20 @@ class RetrievalService:
         return [label for label in labels[:3] if label in valid]
 
     async def retrieve(self, *, query_text: str,
-                       emotions: Sequence[str] = ()) -> RetrievalResult:
+                       emotions: Sequence[str] = (),
+                       needs: Sequence[str] = ()) -> RetrievalResult:
         if not self._settings.db_configured:
             raise RetrievalError("database_not_configured")
         reasons: list[str] = []
         query = query_text.strip()
+        # Embed and rerank against a short Classical/Biblical query; FTS keeps the
+        # original normalized message so the fallback path is unchanged.
+        pastoral_query = build_classical_query(query, emotions, needs)
 
         vector: tuple[float, ...] | None = None
         if self._settings.embeddings_enabled and query:
             try:
-                vector = await self._embedder.encode(query)
+                vector = await self._embedder.encode(pastoral_query)
             except Exception as exc:  # noqa: BLE001 - remote embedder failure must degrade to FTS
                 log.warning("query embedder raised %s; using PostgreSQL FTS only", type(exc).__name__)
                 vector = None
@@ -193,9 +198,10 @@ class RetrievalService:
         )
         candidates = [verse_from_row(rows[hit.key], hit.score) for hit in fused if hit.key in rows]
 
-        if self._settings.rerank_enabled and candidates:
+        if self._settings.rerank_enabled and self._reranker.enabled and candidates:
             try:
-                candidates = await self._reranker.rerank(query, candidates)
+                candidates = await self._reranker.rerank(
+                    pastoral_query, candidates[: self._settings.rerank_top_k])
             except Exception:  # noqa: BLE001 - reranking is never fatal
                 log.exception("rerank failed; keeping RRF order")
                 reasons.append("rerank_failed")

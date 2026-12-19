@@ -31,7 +31,7 @@ from app.models import (
     TimingsOut,
 )
 from app.services.placeholders import PlaceholderResolver, PlaceholderStream
-from app.services.prompting import build_prompt, build_query_text
+from app.services.prompting import build_prompt, build_query_text, detect_off_topic
 from app.services.retriever import RetrievalResult
 
 log = logging.getLogger("app.graph")
@@ -69,6 +69,8 @@ async def probe_or_retrieve(state: AgentState, *, services) -> dict:
 
     if detected.crisis.level != "none":
         decision = "crisis"
+    elif detect_off_topic(message):
+        decision = "offtopic"
     elif detected.is_broad and previous_mode != "probe":
         decision = "probe"
     else:
@@ -85,6 +87,7 @@ async def probe_or_retrieve(state: AgentState, *, services) -> dict:
             retrieval = await services.retriever.retrieve(
                 query_text=query_text,
                 emotions=[emotion.label for emotion in detected.emotions],
+                needs=[need.label for need in detected.needs],
             )
             degraded = retrieval.degraded
             reasons = list(retrieval.reasons)
@@ -168,6 +171,23 @@ def build_metadata(
     return event.model_dump(mode="json")
 
 
+def _order_cited_first(retrieval: RetrievalResult, cited_verse_ids: set[str],
+                       cited_sermon_ids: set[str]) -> RetrievalResult:
+    """Stable-sort references so cited verses/sermons lead, and flag them ``cited``."""
+    verses = [
+        verse.model_copy(update={"cited": True}) if verse.id.upper() in cited_verse_ids else verse
+        for verse in retrieval.verses
+    ]
+    sermons = [
+        sermon.model_copy(update={"cited": True}) if str(sermon.chunk_id) in cited_sermon_ids else sermon
+        for sermon in retrieval.sermons
+    ]
+    verses.sort(key=lambda verse: 0 if verse.id.upper() in cited_verse_ids else 1)
+    sermons.sort(key=lambda sermon: 0 if str(sermon.chunk_id) in cited_sermon_ids else 1)
+    return RetrievalResult(verses=verses, sermons=sermons, query=retrieval.query,
+                           degraded=retrieval.degraded, reasons=list(retrieval.reasons))
+
+
 async def stream_pastoral_response(state: AgentState, *, services) -> dict:
     """Node 3: stream the pastoral reply, resolve placeholders, emit metadata."""
     writer = _writer()
@@ -184,6 +204,8 @@ async def stream_pastoral_response(state: AgentState, *, services) -> dict:
     stream = PlaceholderStream(resolver)
     emitted: list[str] = []
     dropped: list[str] = []
+    cited_verse_ids: set[str] = set()
+    cited_sermon_ids: set[str] = set()
     first_token_ms: float | None = None
 
     def emit(piece: str) -> None:
@@ -220,6 +242,8 @@ async def stream_pastoral_response(state: AgentState, *, services) -> dict:
                 emit(fallback_stream.feed(delta))
             emit(fallback_stream.flush())
             dropped.extend(fallback_stream.dropped)
+            cited_verse_ids |= fallback_stream.cited_verse_ids
+            cited_sermon_ids |= fallback_stream.cited_sermon_ids
         except Exception:  # noqa: BLE001 - even the fallback must not crash the SSE stream
             log.exception("deterministic fallback failed")
         degraded = True
@@ -227,13 +251,17 @@ async def stream_pastoral_response(state: AgentState, *, services) -> dict:
     else:
         emit(stream.flush())
         dropped.extend(stream.dropped)
+        cited_verse_ids |= stream.cited_verse_ids
+        cited_sermon_ids |= stream.cited_sermon_ids
         if llm_failed:
             closing = "\nأنا هنا معاك، وأكمل معاك من غير استعجال."
             emit(closing)
 
     addendum_applied = decision == "crisis"
-    if addendum_applied:
-        emit("\n\n" + CRISIS_ADDENDUM)
+    # The deterministic crisis addendum goes ONLY in the red safety card (metadata),
+    # never inside the regular assistant bubble; Android renders it once there.
+
+    ordered_retrieval = _order_cited_first(retrieval, cited_verse_ids, cited_sermon_ids)
 
     total_ms = _ms(state.get("request_started", started))
     metadata = build_metadata(
@@ -241,7 +269,7 @@ async def stream_pastoral_response(state: AgentState, *, services) -> dict:
         state=state,
         decision=decision,
         detected=state["state"],
-        retrieval=retrieval,
+        retrieval=ordered_retrieval,
         timings=timings,
         total_ms=total_ms,
         first_token_ms=first_token_ms,

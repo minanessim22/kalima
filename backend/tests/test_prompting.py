@@ -6,6 +6,7 @@ from app.services.prompting import (
     PromptBundle,
     build_prompt,
     build_query_text,
+    detect_off_topic,
     sanitize_history_text,
 )
 from tests.fakes import VERSE_TEXT, make_retrieval, make_sermon, make_state, make_verse
@@ -105,3 +106,27 @@ def test_sanitize_history_text_truncates_and_collapses():
 def test_base_system_forbids_quoting():
     assert "[[VERSE:ID]]" in BASE_SYSTEM
     assert "ممنوع تمامًا" in BASE_SYSTEM
+
+
+def test_detect_off_topic_flags_coding_sports_and_trivia():
+    assert detect_off_topic("اكتبلي كود بايثون") is True
+    assert detect_off_topic("مين هيكسب ماتش الكورة النهارده؟") is True
+    assert detect_off_topic("عايز تعرف عاصمة فرنسا") is True
+    assert detect_off_topic("ترجملي الجملة دي للانجليزي") is True
+
+
+def test_detect_off_topic_keeps_pastoral_messages():
+    assert detect_off_topic("أنا مدايق من الشغل ومش عارف أعمل إيه") is False
+    assert detect_off_topic("غلطت كتير ومش هيسامحني") is False
+    assert detect_off_topic("نفسي أحس إن ربنا قريب مني") is False
+    assert detect_off_topic("عايز أعرف دوري في الحياة") is False  # دوري = role, not league
+    assert detect_off_topic("") is False
+
+
+def test_offtopic_prompt_excludes_references_and_mentions_role():
+    bundle = _bundle(decision="offtopic")
+    combined = bundle.system + "\n" + bundle.user
+    assert "[[VERSE:MAT-11-28]]" not in combined
+    assert "[[SERMON:7]]" not in combined
+    assert "برة الدور" in bundle.system
+    assert bundle.verse_ids == () and bundle.sermon_ids == ()

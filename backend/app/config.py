@@ -57,9 +57,12 @@ class Settings(BaseSettings):
     embed_timeout_sec: float = Field(default=8.0, gt=0, le=60)
     embed_cooldown_sec: float = Field(default=30.0, ge=0, le=3600)
 
-    # Kept for backward-compatible env files. Reranking is not loaded in the
-    # lightweight image (no torch/sentence-transformers); RRF order is used.
-    rerank_enabled: bool = False
+    # -- remote Jina reranker (no local cross-encoder / torch) -----------------
+    rerank_enabled: bool = True
+    rerank_model: str = "jina-reranker-v2-base-multilingual"
+    rerank_url: str = "https://api.jina.ai/v1/rerank"
+    rerank_timeout_sec: float = Field(default=6.0, gt=0, le=60)
+    rerank_top_k: int = Field(default=20, ge=1, le=50)
 
     # -- retrieval -------------------------------------------------------------
     vector_top_k: int = Field(default=20, ge=1, le=100)
@@ -161,6 +164,9 @@ class Settings(BaseSettings):
             "hf_emotion_repo_id": self.hf_emotion_repo_id or None,
             "emotion_model_dir": self.emotion_model_dir,
             "rerank_enabled": self.rerank_enabled,
+            "rerank_model": self.rerank_model,
+            "rerank_url": self.rerank_url,
+            "rerank_top_k": self.rerank_top_k,
             "llm_model": self.llm_model if self.llm_enabled else None,
             "db_configured": self.db_configured,
             "rate_limit_chat_per_min": self.rate_limit_chat_per_min,

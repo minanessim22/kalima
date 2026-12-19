@@ -17,7 +17,7 @@ from emotions import AR_LABELS
 from app.models import DetectedStateOut, SermonOut, VerseOut
 from app.services.placeholders import PLACEHOLDER_RE
 
-Decision = Literal["probe", "retrieve", "crisis"]
+Decision = Literal["probe", "retrieve", "crisis", "offtopic"]
 
 _QUOTED_RE = re.compile(r"«[^»\n]{1,600}»")
 
@@ -36,6 +36,7 @@ BASE_SYSTEM = """أنت «رفيق»، مرافق روحي قبطي أرثوذك
 8) لو محتاج تسأل، سؤال واحد بس في آخر الرد.
 9) متقولش إنك إنسان أو إنك بتصلي أو بتحلم، ومتصرحش إنك ذكاء اصطناعي إلا لو المستخدم سأل مباشرة.
 10) متكررش رسالة الأمان أو تحذيرات بشكل ميكانيكي.
+11) لو المستخدم سأل حاجة تقنية أو رياضية أو معلومة عامة برة دورك، اعتذر بلطف ووضح إنك مرافق روحي للقلب والإيمان من غير آيات ولا تشخيص.
 """
 
 PROBE_TASK = """وضع الرد: استكشاف.
@@ -45,6 +46,9 @@ PROBE_TASK = """وضع الرد: استكشاف.
 CRISIS_TASK = """وضع الرد: أمان.
 المستخدم في ضيق شديد أو خطر. رد بتعاطف عميق وطمأنينة، وقوله إنه مش لوحده، وشجعه يتكلم حالًا مع أب اعترافه أو كاهن الكنيسة أو متخصص صحة نفسية.
 ممنوع تمامًا تستخدم آيات أو مراجع أو وعود أو تشخيص. متسألش أسئلة كتير. السيرفر هيضيف رسالة أمان ثابتة بعد كلامك، فمتكررهاش ومتكتبش تعليمات أمان بنفسك."""
+
+OFFTOPIC_TASK = """وضع الرد: سؤال برة الدور.
+المستخدم سأل عن كود أو رياضة أو معلومة عامة، وده برة دورك كمرافق روحي. رد في جملة أو جملتين دافئتين بالمصري، اعتذر بلطف، ووضح إنك بتساعد في مشاعر القلب والطمأنينة والإيمان، وادعوه يحكي أي حاجة على قلبه. ممنوع تمامًا الآيات والعظات والتشخيص والافتراضات النفسية."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,7 +95,11 @@ def _retrieve_task(verses: Sequence[VerseOut], sermons: Sequence[SermonOut]) -> 
     ]
     if sermons:
         tokens = " أو ".join(f"[[SERMON:{sermon.chunk_id}]]" for sermon in sermons)
-        parts.append(f"وممكن تشير لعظة واحدة بالشكل ده لو مناسب: {tokens}")
+        parts.append(
+            f"وممكن تشير لعظة واحدة بالشكل ده لو مناسب: {tokens}. "
+            "[[SERMON:id]] بيتحول لجملة اسمية بتبدأ بكلمة «عظة»، فاكتب قبله الحرف المناسب "
+            "(زي «في [[SERMON:id]]» أو «ممكن تسمع [[SERMON:id]]») من غير ما تكتب «من» أو «لـ» تاني."
+        )
     parts.append("لو مفيش مراجع مناسبة، طبّت الشعور وطمّن من غير أي إشارة لآية أو عظة.")
     return "\n".join(parts)
 
@@ -111,6 +119,8 @@ def build_prompt(
         task = PROBE_TASK
     elif decision == "crisis":
         task = CRISIS_TASK
+    elif decision == "offtopic":
+        task = OFFTOPIC_TASK
     else:
         task = _retrieve_task(verses, sermons)
 
@@ -149,12 +159,46 @@ def build_query_text(message: str, history: Sequence[dict], *, max_chars: int = 
     return normalize_ar(" ".join(parts))[:max_chars]
 
 
+# --------------------------------------------------------------------------------------
+# Off-topic guard: clearly technical / sports / trivia asks are refused before retrieval.
+# --------------------------------------------------------------------------------------
+_CODING_HINTS: tuple[str, ...] = (
+    "كود", "بايثون", "برمجه", "برمجة", "جافا", "سكريبت", "فانكشن", "كلاس", "دالة",
+    "خوارزميه", "خوارزمية", "قاعده بيانات", "قاعدة بيانات", "داتا بيز", "اكتبلي كود",
+    "اكتب كود", "شغل كود", "ويب سايت", "ابلكيشن", "python", "javascript", "react",
+    "sql", "function", "api", "website",
+)
+_SPORTS_HINTS: tuple[str, ...] = (
+    "ماتش", "كوره", "كورة", "الكوره", "مونديال", "كاس العالم", "كأس العالم",
+    "بطوله", "بطولة", "دوري ابطال", "جول", "لاعب", "استاد", "ملعب", "تشامبيونز",
+    "تصفيات", "مين هيكسب",
+)
+_TRIVIA_HINTS: tuple[str, ...] = (
+    "عاصمه", "عاصمة", "جغرافيا", "رياضيات", "معادله", "معادلة", "معلومه عامه",
+    "معلومة عامة", "مترجم", "ترجم", "translate", "امتحان رياضيات", "واجب رياضيات",
+    "تاريخ مصر", "عدد سكان", "مساحه بلد",
+)
+
+
+def detect_off_topic(message: str) -> bool:
+    """True for clearly off-topic requests that must short-circuit retrieval."""
+    normalized = normalize_ar(message or "").lower()
+    if not normalized:
+        return False
+    for hint in _CODING_HINTS + _SPORTS_HINTS + _TRIVIA_HINTS:
+        if hint in normalized:
+            return True
+    return False
+
+
 __all__ = [
     "BASE_SYSTEM",
     "CRISIS_TASK",
+    "OFFTOPIC_TASK",
     "PROBE_TASK",
     "PromptBundle",
     "build_prompt",
     "build_query_text",
+    "detect_off_topic",
     "sanitize_history_text",
 ]

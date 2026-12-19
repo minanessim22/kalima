@@ -44,6 +44,9 @@ import com.kalima.app.data.network.dto.CommentaryDto
 import com.kalima.app.data.network.dto.SafetyDto
 import com.kalima.app.data.network.dto.SermonDto
 import com.kalima.app.data.network.dto.VerseDto
+import com.kalima.app.domain.crisisAddendum
+import com.kalima.app.domain.featuredSermon
+import com.kalima.app.domain.featuredVerse
 import com.kalima.app.domain.formatClock
 import com.kalima.app.domain.verseReference
 import com.kalima.app.ui.theme.KalimaDesign
@@ -77,7 +80,7 @@ fun ReferenceDeck(
         verticalArrangement = Arrangement.spacedBy(tokens.spacing.sm),
     ) {
         if (!expanded) {
-            val featured = verses.firstOrNull()
+            val featured = featuredVerse(verses)
             if (featured != null) {
                 VerseCard(
                     verse = featured,
@@ -87,7 +90,7 @@ fun ReferenceDeck(
                     modifier = Modifier.fillMaxWidth(),
                 )
             } else {
-                val sermon = sermons.first()
+                val sermon = featuredSermon(sermons)!!
                 SermonMomentCard(
                     sermon = sermon,
                     onPlay = onPlaySermon,
@@ -458,8 +461,7 @@ fun SermonMomentCard(
 @Composable
 fun CrisisCard(safety: SafetyDto, modifier: Modifier = Modifier) {
     val tokens = KalimaDesign.tokens
-    val body = safety.addendum?.takeIf { it.isNotBlank() }
-        ?: stringResource(R.string.crisis_body_fallback)
+    val body = crisisAddendum(safety, stringResource(R.string.crisis_body_fallback))
     Card(
         modifier = modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.large,
@@ -490,17 +492,6 @@ fun CrisisCard(safety: SafetyDto, modifier: Modifier = Modifier) {
                     style = MaterialTheme.typography.bodyLarge,
                 )
             }
-            Text(
-                text = stringResource(R.string.crisis_help),
-                modifier = Modifier.padding(top = tokens.spacing.md),
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Text(
-                text = stringResource(R.string.crisis_note),
-                modifier = Modifier.padding(top = tokens.spacing.sm),
-                style = MaterialTheme.typography.bodySmall,
-            )
         }
     }
 }

@@ -60,6 +60,7 @@ class VerseOut(BaseModel):
     verse_num: int
     text_diacritized: str
     score: float | None = None
+    cited: bool = False
     commentaries: list[CommentaryOut] = Field(default_factory=list)
 
 
@@ -75,6 +76,7 @@ class SermonOut(BaseModel):
     emotion_tags: list[str] = Field(default_factory=list)
     topic_tags: list[str] = Field(default_factory=list)
     score: float | None = None
+    cited: bool = False
 
 
 class SermonListItemOut(BaseModel):
@@ -112,7 +114,7 @@ class MetaOut(BaseModel):
 
 class MetadataEvent(BaseModel):
     type: Literal["metadata"] = "metadata"
-    decision: Literal["probe", "retrieve", "crisis"]
+    decision: Literal["probe", "retrieve", "crisis", "offtopic"]
     state: DetectedStateOut
     verses: list[VerseOut] = Field(default_factory=list)
     sermons: list[SermonOut] = Field(default_factory=list)
@@ -138,4 +140,3 @@ class ErrorOut(BaseModel):
     code: str
     message_ar: str
     retryable: bool = False
-

@@ -49,6 +49,7 @@ class ChatStreamDecoderTest {
         assertEquals("MAT-11-28", verse.id)
         assertEquals("متى", verse.bookNameAr)
         assertEquals(VERSE_TEXT, verse.textDiacritized)
+        assertTrue(verse.cited)
         assertEquals(1, verse.commentaries.size)
         assertEquals("أبونا تادرس يعقوب ملطي", verse.commentaries.first().father)
 
@@ -113,6 +114,7 @@ class ChatStreamDecoderTest {
                 "verse_num": 28,
                 "text_diacritized": "$VERSE_TEXT",
                 "score": 0.031,
+                "cited": true,
                 "commentaries": [{
                   "father": "أبونا تادرس يعقوب ملطي",
                   "source_book": "تفسير إنجيل متى",

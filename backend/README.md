@@ -189,7 +189,11 @@ All settings are environment variables. Template: [`.env.example`](.env.example)
 | `LLM_MAX_TOKENS` | `420` | Short pastoral replies |
 | `LOG_LEVEL` | `INFO` | User messages are never logged |
 | `WARMUP_ON_START` | `true` | Background-classify readiness: start emotion provisioning/load; does not block port binding |
-| `RERANK_ENABLED` | `false` | Kept only for compatibility; local cross-encoder is **not installed** in the lightweight image and is reported disabled |
+| `RERANK_ENABLED` | `true` | Master switch for the remote Jina reranker (no local model) |
+| `RERANK_MODEL` | `jina-reranker-v2-base-multilingual` | Jina reranker model |
+| `RERANK_URL` | `https://api.jina.ai/v1/rerank` | Jina reranker endpoint |
+| `RERANK_TIMEOUT_SEC` | `6` | Per-call rerank timeout; on failure RRF order is kept |
+| `RERANK_TOP_K` | `20` | Candidate pool re-ranked before truncating to `TOP_VERSES` |
 
 Full definitions: `app/config.py`.
 
@@ -245,7 +249,7 @@ cd backend
 pytest -q
 ```
 
-**83 offline tests** cover placeholder streaming/substitution, zero-hallucination prompt invariants, emotion-service fallbacks and artifact provisioning, Jina embedder request/OpenAI-style parsing/normalization/error/caching behavior, separate Jina/Gemini key handling, stale env handling, RRF retrieval and commentary joins, FTS fallback when the embedder times out or raises, when `JINA_API_KEY` is missing, or when the vector SQL times out before HNSW is rebuilt (including tolerant fallback-query construction and SQL parameter order), graph branches, LLM failure fallback, session memory, SSE contract, API key auth, rate limiting, validation, verse/sermon endpoints and settings. HTTP tests use `httpx.MockTransport`; no live Jina/Gemini call is made.
+**101 offline tests** cover placeholder streaming/substitution, zero-hallucination prompt invariants, emotion-service fallbacks and artifact provisioning, Jina embedder request/OpenAI-style parsing/normalization/error/caching behavior, separate Jina/Gemini key handling, stale env handling, RRF retrieval and commentary joins, FTS fallback when the embedder times out or raises, when `JINA_API_KEY` is missing, or when the vector SQL times out before HNSW is rebuilt, off-topic short-circuiting, Classical Arabic query expansion, the remote Jina reranker + graceful fallback, cited-first reference ordering, crisis single-card deduplication, graph branches, LLM failure fallback, session memory, SSE contract, API key auth, rate limiting, validation, verse/sermon endpoints and settings. HTTP tests use `httpx.MockTransport`; no live Jina/Gemini call is made.
 
 ## Deploy to Google Cloud Run
 
@@ -325,7 +329,7 @@ curl -s "$SERVICE_URL/healthz" | python -m json.tool
 curl -s "$SERVICE_URL/healthz?deep=1" | python -m json.tool
 ```
 
-Expected after warm-up: overall `status="ok"`, `features.emotion.status="ok"` (artifacts downloaded or local), `features.embeddings.detail` shows `provider="jina"`, `model="jina-embeddings-v3"`, `dim=1024`, `task="retrieval.query"`, `features.database.status="ok"`, `features.llm.status="ok"`. `features.reranker.status="disabled"` is intentional.
+Expected after warm-up: overall `status="ok"`, `features.emotion.status="ok"` (artifacts downloaded or local), `features.embeddings.detail` shows `provider="jina"`, `model="jina-embeddings-v3"`, `dim=1024`, `task="retrieval.query"`, `features.database.status="ok"`, `features.llm.status="ok"`, and `features.reranker.detail` shows `provider="jina"`, `model="jina-reranker-v2-base-multilingual"`, `state="ok"`. When `JINA_API_KEY` is missing or `RERANK_ENABLED=false`, `features.reranker.status="disabled"` and hybrid RRF order is used.
 
 Redeploy after code/config changes with the same command. Logs:
 
@@ -393,7 +397,8 @@ curl -s "$BASE/openapi.json" | python -c "import sys,json; print(json.load(sys.s
 | `features.emotion.status="ok"` + `loaded=true` | Local artifacts or model-repo download succeeded |
 | `features.llm.status="ok"` | `LLM_API_KEY` present; `model` should be `gemini-3.1-flash-lite` |
 | `features.database.status="ok"` | `DATABASE_URL` configured; `?deep=1` also executes a DB ping |
-| `features.reranker.status="disabled"` | Expected in the lightweight build |
+| `features.reranker.status="ok"` | Remote Jina reranker configured and enabled |
+| `features.reranker.status="disabled"` | `RERANK_ENABLED=false` or `JINA_API_KEY` missing; hybrid RRF order is used |
 
 `features.embeddings.state="ready"` only means configured; the first chat query performs the actual Jina request. After a Jina failure it changes to `error` with details and FTS continues. After a later success it returns to `ready`. It does not prove the database vectors have been re-indexed with Jina — use the checkpoint and smoke test above for that.
 
@@ -456,11 +461,11 @@ backend/
 │   ├── dependencies.py         # services, API key, rate limit
 │   ├── orchestrator.py         # session memory + graph -> SSE events
 │   ├── graph/                  # LangGraph state + 3 nodes
-│   ├── services/               # embedder (remote Jina), emotion_assets (HF repo download),
-│   │                           #   emotions, retrieval, repository, reranker (noop), llm, ...
+│   ├── services/               # embedder (remote Jina), reranker (remote Jina), emotion_assets,
+│   │                           #   query expansion, retrieval, repository, llm, ...
 │   └── api/                    # chat (SSE), verses, sermons, health
 ├── vendor/                     # verbatim copies of M1 arabic.py + M4 emotions.py
-├── tests/                      # 83 offline tests (no DB / model / network)
+├── tests/                      # 101 offline tests (no DB / model / network)
 ├── emotion_model/              # M4 artifacts (auto-downloaded if HF_EMOTION_REPO_ID is set)
 ├── Dockerfile                  # python:3.12-slim, no torch; CMD honours $PORT
 ├── requirements.txt            # lightweight inference-only dependencies
@@ -474,7 +479,7 @@ backend/
 
 * Android client: [android/README.md](../android/README.md). Push notifications are not implemented.
 * Session memory is process-local TTL (no Redis/Postgres); restarts clear it.
-* No local cross-encoder reranking in the lightweight image; RRF order is used. This is required to stay under the RAM target.
+* Reranking is remote (Jina `jina-reranker-v2-base-multilingual`), so no local cross-encoder/torch is loaded and the 512 MB RAM target is preserved. On any reranker failure the hybrid RRF order is used.
 * No output-side scripture-leak filter; the client renders scripture only from `metadata.verses[]`.
 * Commentaries are returned for retrieved verses only; no commentary-specific embedding search yet.
 * No streaming of LLM reasoning/tool calls; only pastoral text + metadata.
