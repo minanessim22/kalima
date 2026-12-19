@@ -37,6 +37,8 @@ log = logging.getLogger("ingest_playlist")
 
 WATCH_URL = "https://www.youtube.com/watch?v="
 DEFAULT_TAGGING_MODEL = "gemini-3.1-flash-lite"
+ARABIC_LANG = "ar"
+ARABIC_ACCEPT_LANGUAGE = "ar,ar-EG;q=0.9,en;q=0.5"
 MIN_CHUNK_SEC = 90.0
 MAX_CHUNK_SEC = 120.0
 
@@ -207,6 +209,14 @@ def _find_caption_file(video_id: str, video_dir: Path) -> Path | None:
     return candidates[0] if candidates else None
 
 
+def arabic_metadata_options() -> dict:
+    """yt-dlp options that request original Arabic titles/metadata, not auto-translations."""
+    return {
+        "extractor_args": {"youtube": {"lang": [ARABIC_LANG]}},
+        "http_headers": {"Accept-Language": ARABIC_ACCEPT_LANGUAGE},
+    }
+
+
 def fetch_arabic_captions(video_id: str, webpage_url: str, work_dir: str | Path, *,
                           runner: Callable[..., subprocess.CompletedProcess] | None = None,
                           transcript_api: Callable[[str], list[Segment]] | None = None,
@@ -226,6 +236,8 @@ def fetch_arabic_captions(video_id: str, webpage_url: str, work_dir: str | Path,
     command += [
         "--skip-download", "--write-auto-sub", "--write-sub", "--sub-langs", "ar,ar-orig",
         "--sub-format", "vtt", "--no-warnings", "--no-playlist",
+        "--extractor-args", f"youtube:lang={ARABIC_LANG}",
+        "--add-header", f"Accept-Language: {ARABIC_ACCEPT_LANGUAGE}",
         "-o", str(video_dir / "%(id)s"), webpage_url,
     ]
     log.info("fetching Arabic captions for %s via yt-dlp", video_id)
@@ -263,7 +275,8 @@ def list_videos(url: str, limit: int | None = None, *, extractor=None) -> list[V
         except Exception as exc:  # noqa: BLE001
             raise RuntimeError("yt-dlp is required: pip install yt-dlp") from exc
         opts = {"quiet": True, "no_warnings": True, "skip_download": True,
-                "extract_flat": "in_playlist", "noplaylist": False}
+                "extract_flat": "in_playlist", "noplaylist": False,
+                **arabic_metadata_options()}
         if limit:
             opts["playlistend"] = int(limit)
         with yt_dlp.YoutubeDL(opts) as ydl:

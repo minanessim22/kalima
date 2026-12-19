@@ -329,8 +329,8 @@ cd ..\android
 | M4 — crisis routing, thresholds, export/data contract, seed-generator retries | `pytest m4/test_m4.py -q` | **53** |
 | M5 — offline API, Jina embedder + FTS fallback, Jina reranker, off-topic guard, Classical query expansion, cited-first references, crisis dedup, commentary-aware rerank/prompt, YouTube URL fallback, YouTube-only sermon visibility, emotion provisioning, retrieval, sessions | `cd backend && pytest -q` | **113** |
 | M6 — SSE parser, metadata decoding, Room cache/journal, formatting, reference ordering, sermon action routing | `cd android && ./gradlew testDebugUnitTest` | **31** |
-| Ingestion — playlist caption chunking/skip/speaker-upsert, commentary parser + polite fetcher/checkpoint | `pytest test_ingest_playlist.py test_ingest_commentaries.py -q` | **17** |
-| **Total** | | **250** |
+| Ingestion — playlist caption chunking/skip/speaker-upsert/Arabic locale metadata, commentary parser + polite fetcher/checkpoint | `pytest test_ingest_playlist.py test_ingest_commentaries.py -q` | **19** |
+| **Total** | | **252** |
 
 The backend tests are offline: no database, model download, or network is required. M2/M3/M4 and
 backend counts were run on 2026-12-14; the Android figure is the number of JVM `@Test` methods in

@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import subprocess
+import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -198,3 +200,43 @@ def test_ensure_schema_makes_audio_nullable_and_adds_commentary_source_url():
     assert "alter table sermons alter column audio_url drop not null" in sqls
     assert "add column if not exists source_url" in sqls
 
+
+def test_list_videos_requests_arabic_metadata_locale(monkeypatch):
+    captured = {}
+
+    class FakeYDL:
+        def __init__(self, opts):
+            captured.update(opts)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def extract_info(self, url, download=False):
+            return {"entries": [{"id": "v1", "title": "تأمل بالموسيقى", "duration": 60}]}
+
+    monkeypatch.setitem(sys.modules, "yt_dlp", types.SimpleNamespace(YoutubeDL=FakeYDL))
+    videos = P.list_videos("https://www.youtube.com/playlist?list=PLx", limit=1)
+    assert videos[0].title == "تأمل بالموسيقى"
+    assert captured["skip_download"] is True
+    assert captured["extractor_args"]["youtube"]["lang"] == ["ar"]
+    assert captured["http_headers"]["Accept-Language"].startswith("ar")
+
+
+def test_caption_fetch_passes_arabic_extractor_args_and_accept_language(tmp_path):
+    captured = []
+
+    def runner(command, **kwargs):
+        captured.extend(command)
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    segments = P.fetch_arabic_captions(
+        "vid12345678", "https://www.youtube.com/watch?v=vid12345678", tmp_path,
+        runner=runner, yt_dlp_command="yt-dlp",
+        transcript_api=lambda vid: [Segment(0.0, 1.0, "نص")],
+    )
+    assert segments[0].text == "نص"
+    assert captured[captured.index("--extractor-args") + 1] == "youtube:lang=ar"
+    assert captured[captured.index("--add-header") + 1].startswith("Accept-Language: ar")
