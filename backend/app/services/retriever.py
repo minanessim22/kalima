@@ -24,6 +24,7 @@ from app.services.embedder import Embedder, vector_literal
 from app.services.query_expansion import build_classical_query
 from app.services.repository import Repository
 from app.services.reranker import Reranker
+from app.services.youtube import youtube_url
 
 log = logging.getLogger("app.retrieval")
 
@@ -113,18 +114,22 @@ def verse_from_row(row: dict, score: float | None = None) -> VerseOut:
 
 
 def sermon_from_row(row: dict, score: float | None = None) -> SermonOut:
+    start_sec = float(row["start_sec"])
+    source_url = row.get("source_url") or row.get("youtube_id")
+    audio_url = str(row.get("audio_url") or "").strip() or None
     return SermonOut(
         chunk_id=int(row["chunk_id"]),
         sermon_id=int(row["sermon_id"]),
         title=str(row.get("title") or ""),
         speaker=row.get("speaker"),
-        audio_url=str(row["audio_url"]),
-        start_sec=float(row["start_sec"]),
+        audio_url=audio_url,
+        start_sec=start_sec,
         end_sec=float(row["end_sec"]),
         transcript_excerpt=_excerpt(str(row.get("transcript") or "")),
         emotion_tags=[str(tag) for tag in (row.get("emotion_tags") or [])],
         topic_tags=[str(tag) for tag in (row.get("topic_tags") or [])],
         score=round(float(score), 6) if score is not None else None,
+        youtube_url=youtube_url(source_url, start_sec) if source_url else None,
     )
 
 
@@ -199,15 +204,19 @@ class RetrievalService:
         candidates = [verse_from_row(rows[hit.key], hit.score) for hit in fused if hit.key in rows]
 
         if self._settings.rerank_enabled and self._reranker.enabled and candidates:
+            pool = candidates[: self._settings.rerank_top_k]
             try:
-                candidates = await self._reranker.rerank(
-                    pastoral_query, candidates[: self._settings.rerank_top_k])
+                # The reranker sees a concise commentary excerpt per candidate, so a
+                # verse quoted out of context (ritual law, rebuke) loses to comfort.
+                pool = await self._attach_commentaries(pool)
+                reranked = await self._reranker.rerank(pastoral_query, pool)
+                verses = reranked[: self._settings.top_verses]
             except Exception:  # noqa: BLE001 - reranking is never fatal
                 log.exception("rerank failed; keeping RRF order")
                 reasons.append("rerank_failed")
-
-        verses = candidates[: self._settings.top_verses]
-        verses = await self._attach_commentaries(verses)
+                verses = await self._attach_commentaries(candidates[: self._settings.top_verses])
+        else:
+            verses = await self._attach_commentaries(candidates[: self._settings.top_verses])
 
         sermons = await self._retrieve_sermons(fts_query, vector, self._emotions(emotions), reasons)
         degraded = any(reason in {"embedding_unavailable", "vector_search_failed", "rerank_failed"}
@@ -238,6 +247,7 @@ class RetrievalService:
                 father=str(row.get("father") or "غير معروف"),
                 source_book=row.get("source_book"),
                 content=content[:_COMMENTARY_MAX_CHARS],
+                source_url=row.get("source_url"),
             ))
         return [
             verse.model_copy(update={"commentaries": grouped.get(verse.id, [])})

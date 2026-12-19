@@ -90,6 +90,19 @@ class ChatStreamDecoderTest {
         assertEquals(ChatEvent.Text("x"), event)
     }
 
+    @Test
+    fun decodesYouTubeFallbackSermonWithoutAudio() {
+        val event = decoder.decode(
+            SseFrame(
+                data = """{"type":"metadata","decision":"retrieve","sermons":[{"chunk_id":12,"sermon_id":3,"title":"عظة","audio_url":null,"start_sec":12.0,"end_sec":100.0,"transcript_excerpt":"","youtube_url":"https://www.youtube.com/watch?v=abc123XYZ&t=12s"}],"meta":{}}""",
+            ),
+        )
+        val payload = (event as ChatEvent.Metadata).payload
+        val sermon = payload.sermons.single()
+        assertNull(sermon.audioUrl)
+        assertEquals("https://www.youtube.com/watch?v=abc123XYZ&t=12s", sermon.youtubeUrl)
+    }
+
     private companion object {
         const val VERSE_TEXT =
             "تَعَالَوْا إِلَيَّ يَا جَمِيعَ الْمُتْعَبِينَ وَالثَّقِيلِي الْأَحْمَالِ وَأَنَا أُرِيحُكُمْ"

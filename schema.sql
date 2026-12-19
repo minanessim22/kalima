@@ -32,7 +32,8 @@ create table if not exists commentaries (
   verse_id    text not null references verses(id) on delete cascade,
   father_id   int  not null references fathers(id),
   source_book text,
-  content     text not null
+  content     text not null,
+  source_url  text
 );
 create index if not exists commentaries_verse_idx on commentaries(verse_id);
 
@@ -45,8 +46,12 @@ create table if not exists sermons (
   id           bigserial primary key,
   speaker_id   int references speakers(id),
   title        text not null,
-  audio_url    text not null,
-  duration_sec int  not null check (duration_sec > 0)
+  audio_url    text,                       -- nullable: YouTube-only sermons have no R2 audio
+  duration_sec int  not null check (duration_sec > 0),
+  source_url   text,
+  youtube_id   text unique,
+  language     text not null default 'ar-EG',
+  transcript_status text not null default 'pending'
 );
 
 create table if not exists sermon_chunks (

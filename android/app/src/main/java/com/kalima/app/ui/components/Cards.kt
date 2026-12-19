@@ -33,6 +33,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -49,6 +50,8 @@ import com.kalima.app.domain.featuredSermon
 import com.kalima.app.domain.featuredVerse
 import com.kalima.app.domain.formatClock
 import com.kalima.app.domain.verseReference
+import com.kalima.app.domain.withYouTubeTimestamp
+import com.kalima.app.ui.player.launchYouTube
 import com.kalima.app.ui.theme.KalimaDesign
 
 /**
@@ -364,6 +367,8 @@ fun SermonMomentCard(
     val tokens = KalimaDesign.tokens
     val ref = tokens.reference
     val durationSec = (sermon.endSec - sermon.startSec).coerceAtLeast(0.0)
+    val youtube = sermon.youtubeUrl?.trim()?.takeIf { it.isNotEmpty() }
+    val context = LocalContext.current
     Card(
         modifier = modifier,
         shape = ref.compactShape,
@@ -449,6 +454,25 @@ fun SermonMomentCard(
                                 }
                             },
                             style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
+                }
+                if (youtube != null) {
+                    TextButton(
+                        onClick = {
+                            launchYouTube(context, withYouTubeTimestamp(youtube, sermon.startSec))
+                        },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_youtube),
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = stringResource(R.string.sermon_watch_youtube),
+                            style = MaterialTheme.typography.labelLarge,
                         )
                     }
                 }

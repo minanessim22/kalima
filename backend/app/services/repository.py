@@ -48,7 +48,7 @@ limit %s
 _VECTOR_SERMON_SQL = """
 select k.id as chunk_id, k.sermon_id, k.start_sec::float8 as start_sec,
        k.end_sec::float8 as end_sec, k.transcript, k.emotion_tags, k.topic_tags,
-       s.title, s.audio_url, sp.name_ar as speaker,
+       s.title, s.audio_url, s.source_url, s.youtube_id, sp.name_ar as speaker,
        1 - (k.embedding <=> %s::halfvec) as score
 from sermon_chunks k
 join sermons s on s.id = k.sermon_id
@@ -62,7 +62,7 @@ limit %s
 _FTS_SERMON_SQL = """
 select k.id as chunk_id, k.sermon_id, k.start_sec::float8 as start_sec,
        k.end_sec::float8 as end_sec, k.transcript, k.emotion_tags, k.topic_tags,
-       s.title, s.audio_url, sp.name_ar as speaker,
+       s.title, s.audio_url, s.source_url, s.youtube_id, sp.name_ar as speaker,
        ts_rank(k.fts, websearch_to_tsquery('simple', %s)) as score
 from sermon_chunks k
 join sermons s on s.id = k.sermon_id
@@ -74,7 +74,7 @@ limit %s
 """
 
 _COMMENTARIES_SQL = """
-select c.verse_id, f.name_ar as father, c.source_book, c.content
+select c.verse_id, f.name_ar as father, c.source_book, c.content, c.source_url
 from commentaries c
 join fathers f on f.id = c.father_id
 where c.verse_id = any(%s::text[])
@@ -90,7 +90,7 @@ where v.id = %s
 """
 
 _SERMON_LIST_SQL = """
-select s.id, s.title, sp.name_ar as speaker, s.audio_url, s.duration_sec, s.source_url
+select s.id, s.title, sp.name_ar as speaker, s.audio_url, s.duration_sec, s.source_url, s.youtube_id
 from sermons s
 left join speakers sp on sp.id = s.speaker_id
 where s.audio_url <> ''

@@ -15,6 +15,7 @@ import httpx
 
 from app.config import Settings
 from app.models import VerseOut
+from app.services.commentary_context import commentary_excerpt
 
 log = logging.getLogger("app.reranker")
 
@@ -81,7 +82,13 @@ class JinaReranker:
     async def rerank(self, query: str, candidates: list[VerseOut]) -> list[VerseOut]:
         if not candidates or not self.enabled:
             return candidates
-        documents = [" ".join(verse.text_diacritized.split()) for verse in candidates]
+        documents = []
+        for verse in candidates:
+            document = " ".join(verse.text_diacritized.split())
+            excerpt = commentary_excerpt(verse)
+            if excerpt:
+                document = f"{document}\nشرح مختصر للآية: {excerpt}"
+            documents.append(document)
         payload = {
             "model": self._model,
             "query": query,

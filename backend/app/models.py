@@ -50,6 +50,7 @@ class CommentaryOut(BaseModel):
     father: str
     source_book: str | None = None
     content: str
+    source_url: str | None = None
 
 
 class VerseOut(BaseModel):
@@ -69,7 +70,7 @@ class SermonOut(BaseModel):
     sermon_id: int
     title: str
     speaker: str | None = None
-    audio_url: str
+    audio_url: str | None = None
     start_sec: float
     end_sec: float
     transcript_excerpt: str
@@ -77,15 +78,17 @@ class SermonOut(BaseModel):
     topic_tags: list[str] = Field(default_factory=list)
     score: float | None = None
     cited: bool = False
+    youtube_url: str | None = None
 
 
 class SermonListItemOut(BaseModel):
     id: int
     title: str
     speaker: str | None = None
-    audio_url: str
+    audio_url: str | None = None
     duration_sec: int
     source_url: str | None = None
+    youtube_url: str | None = None
 
 
 class SafetyOut(BaseModel):

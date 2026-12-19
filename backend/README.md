@@ -249,7 +249,7 @@ cd backend
 pytest -q
 ```
 
-**101 offline tests** cover placeholder streaming/substitution, zero-hallucination prompt invariants, emotion-service fallbacks and artifact provisioning, Jina embedder request/OpenAI-style parsing/normalization/error/caching behavior, separate Jina/Gemini key handling, stale env handling, RRF retrieval and commentary joins, FTS fallback when the embedder times out or raises, when `JINA_API_KEY` is missing, or when the vector SQL times out before HNSW is rebuilt, off-topic short-circuiting, Classical Arabic query expansion, the remote Jina reranker + graceful fallback, cited-first reference ordering, crisis single-card deduplication, graph branches, LLM failure fallback, session memory, SSE contract, API key auth, rate limiting, validation, verse/sermon endpoints and settings. HTTP tests use `httpx.MockTransport`; no live Jina/Gemini call is made.
+**108 offline tests** cover placeholder streaming/substitution, zero-hallucination prompt invariants, emotion-service fallbacks and artifact provisioning, Jina embedder request/OpenAI-style parsing/normalization/error/caching behavior, separate Jina/Gemini key handling, stale env handling, RRF retrieval and commentary joins, FTS fallback when the embedder times out or raises, when `JINA_API_KEY` is missing, or when the vector SQL times out before HNSW is rebuilt, off-topic short-circuiting, Classical Arabic query expansion, the remote Jina reranker + graceful fallback, commentary-aware reranker/LLM context, nullable audio + timestamped YouTube URLs, cited-first reference ordering, crisis single-card deduplication, graph branches, LLM failure fallback, session memory, SSE contract, API key auth, rate limiting, validation, verse/sermon endpoints and settings. HTTP tests use `httpx.MockTransport`; no live Jina/Gemini call is made.
 
 ## Deploy to Google Cloud Run
 
@@ -465,7 +465,7 @@ backend/
 │   │                           #   query expansion, retrieval, repository, llm, ...
 │   └── api/                    # chat (SSE), verses, sermons, health
 ├── vendor/                     # verbatim copies of M1 arabic.py + M4 emotions.py
-├── tests/                      # 101 offline tests (no DB / model / network)
+├── tests/                      # 108 offline tests (no DB / model / network)
 ├── emotion_model/              # M4 artifacts (auto-downloaded if HF_EMOTION_REPO_ID is set)
 ├── Dockerfile                  # python:3.12-slim, no torch; CMD honours $PORT
 ├── requirements.txt            # lightweight inference-only dependencies

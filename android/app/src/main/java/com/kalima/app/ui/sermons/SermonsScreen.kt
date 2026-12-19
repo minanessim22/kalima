@@ -25,10 +25,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -38,7 +40,9 @@ import com.kalima.app.R
 import com.kalima.app.data.network.dto.SermonListItemDto
 import com.kalima.app.domain.Labels
 import com.kalima.app.domain.formatDuration
+import com.kalima.app.domain.withYouTubeTimestamp
 import com.kalima.app.ui.components.KalimaTopBar
+import com.kalima.app.ui.player.launchYouTube
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
@@ -181,6 +185,8 @@ fun SermonsScreen(
 private fun SermonListItemCard(sermon: SermonListItemDto, onPlay: (SermonListItemDto) -> Unit) {
     val tokens = KalimaDesign.tokens
     val ref = tokens.reference
+    val youtube = sermon.youtubeUrl?.trim()?.takeIf { it.isNotEmpty() }
+    val context = LocalContext.current
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = ref.compactShape,
@@ -246,6 +252,23 @@ private fun SermonListItemCard(sermon: SermonListItemDto, onPlay: (SermonListIte
                         Text(
                             text = formatDuration(sermon.durationSec),
                             style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
+                }
+                if (youtube != null) {
+                    TextButton(
+                        onClick = { launchYouTube(context, withYouTubeTimestamp(youtube, 0.0)) },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_youtube),
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = stringResource(R.string.sermon_watch_full_youtube),
+                            style = MaterialTheme.typography.labelLarge,
                         )
                     }
                 }

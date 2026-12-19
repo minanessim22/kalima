@@ -57,7 +57,7 @@ data class SermonDto(
     @SerialName("sermon_id") val sermonId: Long = 0,
     val title: String = "",
     val speaker: String? = null,
-    @SerialName("audio_url") val audioUrl: String = "",
+    @SerialName("audio_url") val audioUrl: String? = null,
     @SerialName("start_sec") val startSec: Double = 0.0,
     @SerialName("end_sec") val endSec: Double = 0.0,
     @SerialName("transcript_excerpt") val transcriptExcerpt: String = "",
@@ -65,6 +65,7 @@ data class SermonDto(
     @SerialName("topic_tags") val topicTags: List<String> = emptyList(),
     val score: Double? = null,
     val cited: Boolean = false,
+    @SerialName("youtube_url") val youtubeUrl: String? = null,
 )
 
 @Serializable
@@ -72,9 +73,10 @@ data class SermonListItemDto(
     val id: Long = 0,
     val title: String = "",
     val speaker: String? = null,
-    @SerialName("audio_url") val audioUrl: String = "",
+    @SerialName("audio_url") val audioUrl: String? = null,
     @SerialName("duration_sec") val durationSec: Int = 0,
     @SerialName("source_url") val sourceUrl: String? = null,
+    @SerialName("youtube_url") val youtubeUrl: String? = null,
 )
 
 @Serializable

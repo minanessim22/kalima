@@ -15,6 +15,7 @@ from arabic import normalize_ar
 from emotions import AR_LABELS
 
 from app.models import DetectedStateOut, SermonOut, VerseOut
+from app.services.commentary_context import commentary_excerpt
 from app.services.placeholders import PLACEHOLDER_RE
 
 Decision = Literal["probe", "retrieve", "crisis", "offtopic"]
@@ -84,13 +85,18 @@ def _history_block(history: Sequence[dict]) -> str:
 
 
 def _retrieve_task(verses: Sequence[VerseOut], sermons: Sequence[SermonOut]) -> str:
-    refs = "\n".join(
-        f"- [[VERSE:{verse.id}]] = {verse.book_name_ar} {verse.chapter}:{verse.verse_num}"
-        for verse in verses
-    )
+    lines: list[str] = []
+    for verse in verses:
+        line = f"- [[VERSE:{verse.id}]] = {verse.book_name_ar} {verse.chapter}:{verse.verse_num}"
+        excerpt = commentary_excerpt(verse)
+        if excerpt:
+            line += (f"\n  معنى مختصر من تفسير الآباء للفهم فقط «{excerpt}»")
+        lines.append(line)
+    refs = "\n".join(lines)
     parts = [
         "وضع الرد: مواساة مدعومة بمراجع.",
         "عندك المراجع دي فقط. استخدم ١-٣ منها بالشكل المكتوب جوه نصك، من غير ما تذكر نصها أو تشرحها كأنك بتقتبس:",
+        "المعنى المختصر (إن وجد) للفهم فقط: استخدمه علشان تختار الآية المناسبة، وممنوع تقتبسه أو تنسبه لحد في ردك.",
         refs or "- لا توجد آيات متاحة في هذا الرد.",
     ]
     if sermons:

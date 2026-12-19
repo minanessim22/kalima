@@ -11,6 +11,7 @@ from app.dependencies import get_services, require_api_key
 from app.models import SermonListItemOut
 from app.services.container import Services
 from app.services.repository import RepositoryError, RepositoryUnavailable
+from app.services.youtube import youtube_url
 
 router = APIRouter(prefix="/api/v1", tags=["sermons"])
 
@@ -41,9 +42,10 @@ async def list_sermons(
             id=int(row["id"]),
             title=str(row.get("title") or ""),
             speaker=row.get("speaker"),
-            audio_url=str(row.get("audio_url") or ""),
+            audio_url=(str(row.get("audio_url") or "").strip() or None),
             duration_sec=int(row.get("duration_sec") or 0),
             source_url=row.get("source_url"),
+            youtube_url=youtube_url(row.get("source_url") or row.get("youtube_id")),
         )
         for row in rows
     ]

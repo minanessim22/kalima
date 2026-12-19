@@ -57,6 +57,7 @@ async def get_verse(
             father=str(item.get("father") or "غير معروف"),
             source_book=item.get("source_book"),
             content=content[:1500],
+            source_url=item.get("source_url"),
         ))
     return verse_from_row(row).model_copy(update={"commentaries": commentaries})
 

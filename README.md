@@ -98,6 +98,8 @@ kalima/
 ├── chunking.py                        # M2: timestamped 300–450-word chunking
 ├── ingest_bible.py                    # M2: validate and upsert the Van Dyck JSON
 ├── ingest_sermons.py                  # M2: yt-dlp or local audio → ffmpeg → R2 → Whisper → Postgres
+├── ingest_playlist.py                 # zero-download YouTube playlist: Arabic captions → chunks → tags → Jina → Postgres
+├── ingest_commentaries.py             # polite st-takla.org chapter commentaries → commentaries table
 ├── NB1_Ingestion_and_Whisper.ipynb    # M2: Colab Bible + sermon pipeline
 ├── test_m2.py                         # M2 tests
 ├── tagging.py                         # M3: LLM auto-tagging with checkpointed retries
@@ -325,9 +327,10 @@ cd ..\android
 | M3 — tagging, Jina batch embeddings, RPM/TPM pacing, retries, checkpoint resume | `pytest test_m3.py -q` | **28** |
 | M2 + M3 | `pytest test_m2.py test_m3.py -q` | **36** |
 | M4 — crisis routing, thresholds, export/data contract, seed-generator retries | `pytest m4/test_m4.py -q` | **53** |
-| M5 — offline API, Jina embedder + FTS fallback, Jina reranker, off-topic guard, Classical query expansion, cited-first references, crisis dedup, emotion provisioning, retrieval, sessions | `cd backend && pytest -q` | **101** |
-| M6 — SSE parser, metadata decoding, Room cache/journal, formatting, reference ordering | `cd android && ./gradlew testDebugUnitTest` | **24** |
-| **Total** | | **214** |
+| M5 — offline API, Jina embedder + FTS fallback, Jina reranker, off-topic guard, Classical query expansion, cited-first references, crisis dedup, commentary-aware rerank/prompt, YouTube URL fallback, emotion provisioning, retrieval, sessions | `cd backend && pytest -q` | **108** |
+| M6 — SSE parser, metadata decoding, Room cache/journal, formatting, reference ordering, sermon action routing | `cd android && ./gradlew testDebugUnitTest` | **31** |
+| Ingestion — playlist caption chunking/skip/speaker-upsert, commentary parser + polite fetcher/checkpoint | `pytest test_ingest_playlist.py test_ingest_commentaries.py -q` | **17** |
+| **Total** | | **245** |
 
 The backend tests are offline: no database, model download, or network is required. M2/M3/M4 and
 backend counts were run on 2026-12-14; the Android figure is the number of JVM `@Test` methods in

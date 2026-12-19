@@ -46,6 +46,8 @@
     <string name="sermon_play_at">شغّل من %1$s</string>
     <string name="sermon_saved">اتحفظت في الدفتر</string>
     <string name="sermon_moment">لحظة من عظة</string>
+    <string name="sermon_watch_youtube">شاهد على يوتيوب</string>
+    <string name="sermon_watch_full_youtube">اسمع كاملة على يوتيوب</string>
 
     <string name="crisis_title">إحنا معاك</string>
     <string name="crisis_body_fallback">أنت مش لوحدك. اتكلم حالًا مع أب اعترافك أو كاهن الكنيسة، ولو الخطر قريب منك اطلب مساعدة متخصص صحة نفسية.</string>

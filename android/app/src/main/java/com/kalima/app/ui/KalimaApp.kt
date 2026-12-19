@@ -42,11 +42,14 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.kalima.app.R
 import com.kalima.app.di.AppContainer
+import com.kalima.app.domain.SermonAction
+import com.kalima.app.domain.resolveSermonAction
 import com.kalima.app.ui.chat.ChatScreen
 import com.kalima.app.ui.chat.ChatViewModel
 import com.kalima.app.ui.journal.JournalScreen
 import com.kalima.app.ui.journal.JournalViewModel
 import com.kalima.app.ui.player.MiniPlayer
+import com.kalima.app.ui.player.launchYouTube
 import com.kalima.app.ui.reader.BibleReaderScreen
 import com.kalima.app.ui.reader.BibleReaderViewModel
 import com.kalima.app.ui.sermons.SermonsScreen
@@ -185,7 +188,12 @@ fun KalimaApp(container: AppContainer) {
                     viewModel = viewModel,
                     onOpenReader = { verseId -> navController.navigate(Routes.reader(verseId)) },
                     onPlaySermon = { sermon ->
-                        playSermon(sermon.audioUrl, sermon.title, sermon.speaker, sermon.startSec)
+                        when (val action = resolveSermonAction(sermon)) {
+                            is SermonAction.PlayAudio ->
+                                playSermon(action.url, sermon.title, sermon.speaker, action.startSec)
+                            is SermonAction.OpenYouTube -> launchYouTube(context, action.url)
+                            SermonAction.Unavailable -> Unit
+                        }
                     },
                 )
             }
@@ -231,7 +239,12 @@ fun KalimaApp(container: AppContainer) {
                 SermonsScreen(
                     viewModel = viewModel,
                     onPlay = { sermon ->
-                        playSermon(sermon.audioUrl, sermon.title, sermon.speaker, 0.0)
+                        when (val action = resolveSermonAction(sermon)) {
+                            is SermonAction.PlayAudio ->
+                                playSermon(action.url, sermon.title, sermon.speaker, 0.0)
+                            is SermonAction.OpenYouTube -> launchYouTube(context, action.url)
+                            SermonAction.Unavailable -> Unit
+                        }
                     },
                 )
             }
@@ -248,7 +261,12 @@ fun KalimaApp(container: AppContainer) {
                     viewModel = viewModel,
                     onOpenReader = { verseId -> navController.navigate(Routes.reader(verseId)) },
                     onPlaySermon = { sermon ->
-                        playSermon(sermon.audioUrl, sermon.title, sermon.speaker, sermon.startSec)
+                        when (val action = resolveSermonAction(sermon)) {
+                            is SermonAction.PlayAudio ->
+                                playSermon(action.url, sermon.title, sermon.speaker, action.startSec)
+                            is SermonAction.OpenYouTube -> launchYouTube(context, action.url)
+                            SermonAction.Unavailable -> Unit
+                        }
                     },
                 )
             }
